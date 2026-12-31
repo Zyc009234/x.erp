@@ -583,6 +583,51 @@ function normalizeInitAge(bucketRaw, dateRaw, refDate = today()) {
   }
   return { initAgeBucket: b, initAgeDate: d };
 }
+const UNKNOWN_AGE_MARKERS = new Set(['未知', '不详', '不明确', 'unknown', 'n/a', 'na', '-', '无']);
+function parseOpeningAgeOrigin({ origInDate = '', initAgeBucket = '' } = {}, { refDate = today() } = {}) {
+  const rawD = String(origInDate ?? '').trim();
+  const rawB = String(initAgeBucket ?? '').trim().replace(/[–—－]/g, '-');
+  const dNorm = rawD.toLowerCase();
+  const bNorm = rawB.toLowerCase();
+  const isUnknownD = !rawD || UNKNOWN_AGE_MARKERS.has(dNorm);
+  const isUnknownB = !rawB || UNKNOWN_AGE_MARKERS.has(bNorm);
+  if (isUnknownD && isUnknownB) {
+    return { origInDate: '', ageOriginKnown: false, ageOriginBucket: '', ageOriginEstimated: false, ageOriginLabel: '未知（不冒充今天）' };
+  }
+  if (!isUnknownD) {
+    const cleanD = rawD.replace(/[/.]/g, '-').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanD) || !isDate(cleanD)) fail(`原始入库日期「${rawD}」格式无效（应为 YYYY-MM-DD，或留空/填「未知」）`);
+    if (cleanD > String(refDate).slice(0, 10)) fail(`原始入库日期「${cleanD}」不能晚于今天`);
+    return { origInDate: cleanD, ageOriginKnown: true, ageOriginBucket: '', ageOriginEstimated: false, ageOriginLabel: cleanD };
+  }
+  const ia = normalizeInitAge(rawB, '', refDate);
+  return { origInDate: ia.initAgeDate, ageOriginKnown: true, ageOriginBucket: ia.initAgeBucket, ageOriginEstimated: true, ageOriginLabel: `分档估算：${ia.initAgeBucket}` };
+}
+const IMPORT_TPL_ALLOWED_KEYS = {
+  standard: new Set(['sku', 'name', 'spec', 'color', 'brand', 'category', 'unit', 'supplierPrice', 'cost', 'price', 'stock', 'wh', 'safety', 'remark', 'barcode', 'defaultBin', 'units', 'weight', 'volume', 'size', 'regNo', 'regHolder', 'manufacturer', 'prodLicense', 'regExp', 'buyUnit', 'saleUnit', 'dec', 'purchaseUrl', 'initAgeBucket', 'initAgeDate']),
+  batch: new Set(['sku', 'name', 'spec', 'category', 'unit', 'batchNo', 'origInDate', 'initAgeBucket', 'bookDate', 'inDate', 'prodDate', 'expDate', 'cost', 'stock', 'wh', 'sourceDocNo', 'price', 'remark']),
+  simple: new Set(['category', 'sku', 'name', 'spec', 'unit', 'cost', 'stock', 'wh', 'defaultBin', 'remark', 'initAgeDate', 'initAgeBucket']),
+};
+const IMPORT_TPL_REQUIRED_KEYS = {
+  standard: ['sku', 'name'],
+  batch: ['sku', 'name', 'batchNo', 'stock'],
+  simple: ['sku', 'name'],
+};
+function cleanImportTemplateConfig(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail('导入模板列配置格式无效');
+  const out = {};
+  for (const mode of ['standard', 'batch', 'simple']) {
+    if (!(mode in raw)) continue;
+    const val = raw[mode];
+    if (val === null) { out[mode] = null; continue; }
+    if (!Array.isArray(val)) fail(`模板列配置「${mode}」格式无效`);
+    const allowed = IMPORT_TPL_ALLOWED_KEYS[mode];
+    const req = IMPORT_TPL_REQUIRED_KEYS[mode];
+    const picked = [...new Set([...req, ...val.map(x => str(x, 40)).filter(k => allowed.has(k))])];
+    out[mode] = picked;
+  }
+  return out;
+}
 function cleanInventoryAlertConfig(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail('库存预警配置格式无效');
   const clampDays = (v, def, label) => {
@@ -1179,6 +1224,11 @@ function addBatch(p, wh, qty, info, ref, date, extra = {}) {
   const sourceDocNo = str(extra.sourceDocNo || (info && info.sourceDocNo) || ref || '', 60);
   const layerId = str(extra.layerId || (info && info.layerId) || '', 64);
   const inDate = isDate(extra.inDate || (info && info.inDate)) ? (extra.inDate || info.inDate) : (date || today());
+  const rawAgeKnown = extra.ageOriginKnown !== undefined ? extra.ageOriginKnown : (info && info.ageOriginKnown);
+  const ageOriginKnown = rawAgeKnown === false ? false : (rawAgeKnown === true ? true : undefined);
+  const origInDate = ageOriginKnown === false ? '' : (isDate(extra.origInDate || (info && info.origInDate)) ? (extra.origInDate || info.origInDate) : '');
+  const ageOriginBucket = ageOriginKnown === false ? '' : str(extra.ageOriginBucket || (info && info.ageOriginBucket) || '', 20);
+  const ageOriginEstimated = !!(extra.ageOriginEstimated || (info && info.ageOriginEstimated));
   const separatePriceLayer = !!(extra.separatePriceLayer || (info && info.separatePriceLayer));
   const hit = list('batches').find(b => {
     if (b.productId !== p.id || b.wh !== wh || b.no !== no || (b.expDate || '') !== expDate) return false;
@@ -1186,6 +1236,11 @@ function addBatch(p, wh, qty, info, ref, date, extra = {}) {
     // Keep same batchNo with different original price as distinct batch records (never overwrite/average away!)
     if (costKnown !== bKnown) return false;
     if (costKnown && Math.abs(+b.unitCost - unitCost) > 1e-6) return false;
+    // Keep distinct historical aging origins separate (never merge 2022 vs 2025 vs unknown!)
+    const bAgeKnown = b.ageOriginKnown === false ? false : (b.ageOriginKnown === true ? true : undefined);
+    if ((bAgeKnown ?? null) !== (ageOriginKnown ?? null)) return false;
+    if ((b.origInDate || '') !== origInDate) return false;
+    if ((b.ageOriginBucket || '') !== ageOriginBucket) return false;
     if (separatePriceLayer && ((b.inDate || '') !== inDate || (b.sourceDocNo || b.ref || '') !== sourceDocNo)) return false;
     return true;
   });
@@ -1200,6 +1255,10 @@ function addBatch(p, wh, qty, info, ref, date, extra = {}) {
     initQty: 0,
     inDate,
     ref: ref || '',
+    ...(ageOriginKnown !== undefined ? { ageOriginKnown } : {}),
+    ...(origInDate ? { origInDate } : {}),
+    ...(ageOriginBucket ? { ageOriginBucket } : {}),
+    ...(ageOriginEstimated ? { ageOriginEstimated: true } : {}),
     ...(costKnown ? { unitCost, costKnown: true } : { unitCost: null, costKnown: false }),
     ...(sourceKind ? { sourceKind } : {}),
     ...(sourceDocNo ? { sourceDocNo } : {}),
@@ -1217,6 +1276,10 @@ function addBatch(p, wh, qty, info, ref, date, extra = {}) {
     expDate: b.expDate,
     qty,
     inDate: b.inDate || '',
+    ...(b.ageOriginKnown !== undefined ? { ageOriginKnown: b.ageOriginKnown } : {}),
+    ...(b.origInDate ? { origInDate: b.origInDate } : {}),
+    ...(b.ageOriginBucket ? { ageOriginBucket: b.ageOriginBucket } : {}),
+    ...(b.ageOriginEstimated ? { ageOriginEstimated: true } : {}),
     unitCost: b.costKnown ? b.unitCost : null,
     costKnown: b.costKnown === true,
     sourceKind: b.sourceKind || '',
@@ -1239,6 +1302,10 @@ function takeBatches(p, wh, qty, alloc, kind, prefer, batchAlloc) {
     expDate: b.expDate || '',
     qty: q,
     inDate: b.inDate || '',
+    ...(b.ageOriginKnown !== undefined ? { ageOriginKnown: b.ageOriginKnown } : {}),
+    ...(b.origInDate ? { origInDate: b.origInDate } : {}),
+    ...(b.ageOriginBucket ? { ageOriginBucket: b.ageOriginBucket } : {}),
+    ...(b.ageOriginEstimated ? { ageOriginEstimated: true } : {}),
     unitCost: (b.costKnown === true && b.unitCost != null) ? +b.unitCost : null,
     costKnown: b.costKnown === true && b.unitCost != null,
     sourceKind: b.sourceKind || '',
@@ -1635,7 +1702,73 @@ function applyBinStockDelta(p, wh, qty, binInput, { allowNeg = false, binAlloc =
   for (const k of Object.keys(map)) if (Math.abs(+map[k] || 0) <= 1e-8) delete map[k];
   return { binId: key, binCode: binCodeOf(wh, key), binAlloc: allocs };
 }
-function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice, date, wh = DEFAULT_WH, storeId, bin, binId, binAlloc, batch, alloc, serials, undo, reversalOfDocNo = '', reversalOfDocId = '', reversalOfLineId = '', reversalOfDocDate = '', reversalOfLogIds = null, preferBatch, batchAlloc, voided, centCost = false, allowNeg = false, stockLineId = '' } = {}) {
+function extractWarehouseFifoAgeLayers(p, wh, qty, asOfDate = today()) {
+  const need0 = round4(Number(qty) || 0);
+  if (!p || !(need0 > 1e-8)) return [];
+  const isOpen = l => ['期初库存', '期初入库', '期初冲回'].includes(l.kind);
+  const logs = list('stockLogs')
+    .filter(l => l && l.productId === p.id && !l.voided && (l.wh || DEFAULT_WH) === (wh || DEFAULT_WH) && (!asOfDate || String(l.date || '').slice(0, 10) <= asOfDate))
+    .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || (Number(a.postingSeq || 0) - Number(b.postingSeq || 0)) || String(a.id || '').localeCompare(String(b.id || '')));
+  const layers = [];
+  for (const l of logs) {
+    if (l.qty > 0) {
+      if (Array.isArray(l.ageLayers) && l.ageLayers.length) {
+        for (const sl of l.ageLayers) {
+          const sq = round4(Number(sl?.qty) || 0);
+          if (sq <= 1e-8) continue;
+          layers.push({
+            qty: sq,
+            origInDate: sl.ageOriginKnown === false ? '' : (isDate(sl.origInDate) ? sl.origInDate : ''),
+            ageOriginKnown: sl.ageOriginKnown === false ? false : !!isDate(sl.origInDate),
+            ...(sl.ageOriginBucket ? { ageOriginBucket: sl.ageOriginBucket } : {}),
+            ...(sl.ageOriginEstimated ? { ageOriginEstimated: true } : {}),
+          });
+        }
+      } else if (l.ageOriginKnown === false) {
+        layers.push({ qty: round4(+l.qty), origInDate: '', ageOriginKnown: false });
+      } else if (isDate(l.origInDate)) {
+        layers.push({
+          qty: round4(+l.qty),
+          origInDate: l.origInDate,
+          ageOriginKnown: true,
+          ...(l.ageOriginBucket ? { ageOriginBucket: l.ageOriginBucket } : {}),
+          ...(l.ageOriginEstimated ? { ageOriginEstimated: true } : {}),
+        });
+      } else {
+        const effD = isOpen(l) && isDate(p.initAgeDate) ? p.initAgeDate : (isDate(l.date) ? l.date : '');
+        layers.push({
+          qty: round4(+l.qty),
+          origInDate: effD,
+          ageOriginKnown: !!effD,
+          ...(isOpen(l) && !isDate(p.initAgeDate) && p.initAgeBucket ? { ageOriginBucket: p.initAgeBucket, ageOriginEstimated: true } : {}),
+        });
+      }
+    } else if (l.qty < 0) {
+      let rem = round4(-Number(l.qty));
+      while (rem > 1e-8 && layers.length) {
+        const take = Math.min(rem, layers[0].qty);
+        layers[0].qty = round4(layers[0].qty - take);
+        rem = round4(rem - take);
+        if (layers[0].qty <= 1e-8) layers.shift();
+      }
+    }
+  }
+  const taken = [];
+  let left = need0;
+  for (const ly of layers) {
+    if (left <= 1e-8) break;
+    const t = round4(Math.min(left, ly.qty));
+    if (t <= 1e-8) continue;
+    taken.push({ ...ly, qty: t });
+    left = round4(left - t);
+  }
+  if (left > 1e-8) {
+    const effD = isDate(p.initAgeDate) ? p.initAgeDate : '';
+    taken.push({ qty: left, origInDate: effD, ageOriginKnown: !!effD, ...(effD ? {} : {}) });
+  }
+  return taken;
+}
+function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice, date, wh = DEFAULT_WH, storeId, bin, binId, binAlloc, batch, alloc, serials, undo, reversalOfDocNo = '', reversalOfDocId = '', reversalOfLineId = '', reversalOfDocDate = '', reversalOfLogIds = null, preferBatch, batchAlloc, voided, centCost = false, allowNeg = false, stockLineId = '', origInDate, ageOriginKnown, ageOriginBucket, ageOriginEstimated, ageLayers } = {}) {
   qty = round4(qty);
   const warehouse=get('warehouses',wh);
   if(warehouse?.systemTransit && ctx.uxTransitId!==warehouse.transferId)fail('系统在途仓只能通过对应调拨处理',403);
@@ -1682,6 +1815,10 @@ function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice
             sourceDocNo: a.sourceDocNo || ref,
             layerId: layerId || a.layerId || '',
             inDate: a.inDate || date,
+            ...(a.ageOriginKnown !== undefined ? { ageOriginKnown: a.ageOriginKnown } : {}),
+            ...(a.origInDate ? { origInDate: a.origInDate } : {}),
+            ...(a.ageOriginBucket ? { ageOriginBucket: a.ageOriginBucket } : {}),
+            ...(a.ageOriginEstimated ? { ageOriginEstimated: true } : {}),
             separatePriceLayer: !!(a && a.separatePriceLayer),
           }))
         : [addBatch(p, wh, qty, batch, ref, date, {
@@ -1691,13 +1828,24 @@ function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice
             sourceDocNo: (batch && batch.sourceDocNo) || ref,
             layerId: layerId || '',
             inDate: (batch && batch.inDate) || date,
+            ...(ageOriginKnown !== undefined ? { ageOriginKnown } : (batch && batch.ageOriginKnown !== undefined ? { ageOriginKnown: batch.ageOriginKnown } : {})),
+            ...(origInDate ? { origInDate } : (batch && batch.origInDate ? { origInDate: batch.origInDate } : {})),
+            ...(ageOriginBucket ? { ageOriginBucket } : (batch && batch.ageOriginBucket ? { ageOriginBucket: batch.ageOriginBucket } : {})),
+            ...(ageOriginEstimated || (batch && batch.ageOriginEstimated) ? { ageOriginEstimated: true } : {}),
             separatePriceLayer: !!(batch && batch.separatePriceLayer),
           })];
     } else used = takeBatches(p, wh, -qty, alloc, kind, preferBatch, batchAlloc);
   }
   put('products', p);
   if (centCost) costCents ??= productionCents([[Math.abs(qty), unit]]);
-  addLog(ctx, p.id, kind, qty, ref, note, date, { ...(centCost ? { costCents } : {}), cost: unit, costAfter: p.cost, wh, ...(storeId ? { storeId } : {}), ...(stockLineId ? { stockLineId } : {}), ...(layerId ? { layerId } : {}), ...(consumedLayers ? { consumedLayers } : {}), ...(binRes ? { binId: binRes.binId, binCode: binRes.binCode } : {}), ...(used ? { batches: used.map(({ no, expDate, qty }) => ({ no, expDate, qty })) } : {}), ...(p.serial && serials ? { serials } : {}), ...(undo ? { undo } : {}), ...(reversalOfDocNo ? { reversalOfDocNo } : {}), ...(reversalOfDocId ? { reversalOfDocId } : {}), ...(reversalOfLineId ? { reversalOfLineId } : {}), ...(reversalOfDocDate ? { reversalOfDocDate } : {}), ...(Array.isArray(reversalOfLogIds) && reversalOfLogIds.length ? { reversalOfLogIds: [...reversalOfLogIds] } : {}), ...(voided ? { voided: true } : {}) });
+  const logAgeExtra = {
+    ...(ageOriginKnown !== undefined ? { ageOriginKnown } : {}),
+    ...(origInDate ? { origInDate } : {}),
+    ...(ageOriginBucket ? { ageOriginBucket } : {}),
+    ...(ageOriginEstimated ? { ageOriginEstimated: true } : {}),
+    ...(Array.isArray(ageLayers) && ageLayers.length ? { ageLayers } : {}),
+  };
+  addLog(ctx, p.id, kind, qty, ref, note, date, { ...(centCost ? { costCents } : {}), cost: unit, costAfter: p.cost, wh, ...(storeId ? { storeId } : {}), ...(stockLineId ? { stockLineId } : {}), ...(layerId ? { layerId } : {}), ...(consumedLayers ? { consumedLayers } : {}), ...(binRes ? { binId: binRes.binId, binCode: binRes.binCode } : {}), ...(used ? { batches: used.map(({ no, expDate, qty, origInDate: od, ageOriginKnown: ak, ageOriginBucket: ab, ageOriginEstimated: ae }) => ({ no, expDate, qty, ...(ak !== undefined ? { ageOriginKnown: ak } : {}), ...(od ? { origInDate: od } : {}), ...(ab ? { ageOriginBucket: ab } : {}), ...(ae ? { ageOriginEstimated: true } : {}) })) } : {}), ...(p.serial && serials ? { serials } : {}), ...(undo ? { undo } : {}), ...(reversalOfDocNo ? { reversalOfDocNo } : {}), ...(reversalOfDocId ? { reversalOfDocId } : {}), ...(reversalOfLineId ? { reversalOfLineId } : {}), ...(reversalOfDocDate ? { reversalOfDocDate } : {}), ...(Array.isArray(reversalOfLogIds) && reversalOfLogIds.length ? { reversalOfLogIds: [...reversalOfLogIds] } : {}), ...(voided ? { voided: true } : {}), ...logAgeExtra });
   if (qty < 0 && ctx.reservationOwner?.type === 'sale') openApi.consumeReservation(ctx, p, wh, -qty);
   if (qty < 0 && ctx.reservationOwner?.type === 'production') pmConsumeReservations(ctx, p, wh, -qty);
   return { unit, alloc: used, ...(layerId ? { layerId } : {}), ...(binRes ? { binId: binRes.binId, binCode: binRes.binCode, binAlloc: binRes.binAlloc } : {}), ...(centCost ? { costCents } : {}) };
@@ -4308,8 +4456,48 @@ function orderAction(ctx, kind, id, action, noTx = false) {
           return {};
         })() : {};
         const retLineId = uid('sl');
+        let retAgeExtra = {};
+        if (kind === 'salesReturn' && o.srcId) {
+          const srcSale = get('sales', o.srcId);
+          if (srcSale && (srcSale.no || srcOutDocsForRet.length)) {
+            const srcOutDocNos = new Set(srcOutDocsForRet.map(d => d.no).filter(Boolean));
+            const outLogs = list('stockLogs').filter(l => l && !l.voided && l.productId === p.id && l.qty < 0 && (srcOutDocNos.has(l.ref) || (srcSale.no && (l.ref === srcSale.no || (l.note && l.note.includes(srcSale.no))))));
+            const agg = [];
+            for (const ol of outLogs) {
+              if (Array.isArray(ol.batches) && ol.batches.length) {
+                for (const bt of ol.batches) {
+                  if (bt.ageOriginKnown === false) agg.push({ qty: bt.qty, origInDate: '', ageOriginKnown: false });
+                  else if (isDate(bt.origInDate)) agg.push({ qty: bt.qty, origInDate: bt.origInDate, ageOriginKnown: true, ...(bt.ageOriginBucket ? { ageOriginBucket: bt.ageOriginBucket } : {}), ...(bt.ageOriginEstimated ? { ageOriginEstimated: true } : {}) });
+                }
+              } else if (Array.isArray(ol.ageLayers) && ol.ageLayers.length) {
+                for (const sl of ol.ageLayers) {
+                  if (sl.ageOriginKnown === false) agg.push({ qty: sl.qty, origInDate: '', ageOriginKnown: false });
+                  else if (isDate(sl.origInDate)) agg.push({ qty: sl.qty, origInDate: sl.origInDate, ageOriginKnown: true, ...(sl.ageOriginBucket ? { ageOriginBucket: sl.ageOriginBucket } : {}), ...(sl.ageOriginEstimated ? { ageOriginEstimated: true } : {}) });
+                }
+              } else if (ol.ageOriginKnown === false) {
+                agg.push({ qty: Math.abs(+ol.qty || 0), origInDate: '', ageOriginKnown: false });
+              } else if (isDate(ol.origInDate)) {
+                agg.push({ qty: Math.abs(+ol.qty || 0), origInDate: ol.origInDate, ageOriginKnown: true });
+              }
+            }
+            if (agg.length) {
+              const taken = [];
+              let leftR = round4(i.qty);
+              for (const ag of agg) {
+                if (leftR <= 1e-8) break;
+                const t = round4(Math.min(leftR, ag.qty));
+                if (t > 1e-8) { taken.push({ ...ag, qty: t }); leftR = round4(leftR - t); }
+              }
+              if (taken.length === 1 && taken[0].qty >= round4(i.qty) - 1e-8) {
+                retAgeExtra = { ageOriginKnown: taken[0].ageOriginKnown, ...(taken[0].origInDate ? { origInDate: taken[0].origInDate } : {}), ...(taken[0].ageOriginBucket ? { ageOriginBucket: taken[0].ageOriginBucket } : {}), ...(taken[0].ageOriginEstimated ? { ageOriginEstimated: true } : {}) };
+              } else if (taken.length) {
+                retAgeExtra = { ageLayers: taken };
+              }
+            }
+          }
+        }
         const m = kind === 'salesReturn'
-          ? moveStock(ctx, p, i.qty, '销售退货', o.no, pname, { price: i.cost != null ? i.cost : p.cost || 0, wh, batch: { no: o.no, ...(bi[p.id] || {}) }, serials: sn, stockLineId: retLineId })
+          ? moveStock(ctx, p, i.qty, '销售退货', o.no, pname, { price: i.cost != null ? i.cost : p.cost || 0, wh, batch: { no: o.no, ...(bi[p.id] || {}) }, serials: sn, stockLineId: retLineId, ...retAgeExtra })
           : moveStock(ctx, p, -i.qty, '采购退货', o.no, pname, { reversePrice: i.cost != null ? i.cost : undefined, wh, serials: sn, stockLineId: retLineId, ...retBatchOpt });
         i.cost = m.unit;
         if (m.alloc) i.batches = m.alloc;
@@ -5101,7 +5289,7 @@ function postStockDoc(ctx, o) {
     const isMisRev = o.dir === 'out' && o.misentryCorrection?.mode === 'source_reversal_draft' && i.sourceReversal;
     const m = isMisRev
       ? moveStock(ctx, get('products', i.productId), -i.qty, i.sourceReversal.reversalKind, o.no, i.note || o.party, { reversePrice: i.sourceReversal.sourceUnitPrice, allowNeg: false, undo: i.sourceReversal.sourceDocNo || '', reversalOfDocNo: i.sourceReversal.sourceDocNo || '', reversalOfDocId: i.sourceReversal.sourceDocId || '', reversalOfLineId: i.sourceReversal.sourceLineId || '', reversalOfDocDate: i.sourceReversal.sourceDocDate || '', reversalOfLogIds: Array.isArray(i.sourceReversal.sourceLogIds) ? i.sourceReversal.sourceLogIds : [], date: o.date, wh: o.wh, storeId: o.storeId || o.wh, bin: i.bin, batch: i.batch, serials: i.serials, preferBatch: i.preferBatch, batchAlloc: i.batchAlloc, centCost: false, stockLineId: i.lineId })
-      : moveStock(ctx, get('products', i.productId), o.dir === 'in' ? i.qty : -i.qty, o.type, o.no, i.note || o.party, { price: o.dir === 'in' ? i.price : undefined, date: o.date, wh: o.wh, storeId: o.storeId || o.wh, bin: i.bin, batch: i.batch, serials: i.serials, preferBatch: i.preferBatch, batchAlloc: i.batchAlloc, centCost: !!(o.productionOrderId||o.projectReturnOf), stockLineId: i.lineId });
+      : moveStock(ctx, get('products', i.productId), o.dir === 'in' ? i.qty : -i.qty, o.type, o.no, i.note || o.party, { price: o.dir === 'in' ? i.price : undefined, date: o.date, wh: o.wh, storeId: o.storeId || o.wh, bin: i.bin, batch: i.batch, serials: i.serials, preferBatch: i.preferBatch, batchAlloc: i.batchAlloc, centCost: !!(o.productionOrderId||o.projectReturnOf), stockLineId: i.lineId, ...(o.dir === 'in' && i.ageOriginKnown !== undefined ? { ageOriginKnown: i.ageOriginKnown, origInDate: i.origInDate || '', ageOriginBucket: i.ageOriginBucket || '', ageOriginEstimated: !!i.ageOriginEstimated } : {}), ...(o.dir === 'in' && Array.isArray(i.ageLayers) && i.ageLayers.length ? { ageLayers: i.ageLayers } : {}) });
     if (o.productionOrderId||o.projectReturnOf) i.costCents = m.costCents;
     if (o.dir === 'out') { i.price = isMisRev ? i.sourceReversal.sourceUnitPrice : m.unit; if (i.rate) i.uprice = i.price * i.rate; if (isMisRev) i.reversalKind = i.sourceReversal.reversalKind; }
     if (o.dir === 'in' && m.layerId) i.layerId = m.layerId;
@@ -5471,6 +5659,13 @@ function prepareStockDoc(ctx, dir, b, excludeDocId = null) {
     if (dir === 'in' && p.batch) {
       it.batch = { no: str(i.batchNo, 40), prodDate: isDate(i.prodDate) ? i.prodDate : '', expDate: isDate(i.expDate) ? i.expDate : '' };
       if (it.batch.expDate && it.batch.prodDate && it.batch.expDate < it.batch.prodDate) fail(`「${p.name}」有效期早于生产日期`);
+    }
+    if (dir === 'in' && b.type === '期初入库' && (i.origInDate !== undefined || i.initAgeDate !== undefined || i.initAgeBucket !== undefined)) {
+      const ao = parseOpeningAgeOrigin({ origInDate: i.origInDate ?? i.initAgeDate ?? '', initAgeBucket: i.initAgeBucket ?? '' }, { refDate: date || today() });
+      it.ageOriginKnown = ao.ageOriginKnown;
+      if (ao.origInDate) it.origInDate = ao.origInDate;
+      if (ao.ageOriginBucket) it.ageOriginBucket = ao.ageOriginBucket;
+      if (ao.ageOriginEstimated) it.ageOriginEstimated = true;
     }
     if (dir === 'out' && p.batch && Array.isArray(i.batchAlloc) && i.batchAlloc.length) {
       let tot = 0;
@@ -6143,7 +6338,7 @@ function importStockDocs(ctx) {
       const freightUnit = lineFreight > 0 ? round4(lineFreight / qty) : 0;
       const baseCostVal = dir === 'in' ? (price !== undefined ? price : round6((p.cost || 0) * uRate)) : price;
       const effectivePrice = dir === 'in' && lineFreight > 0 ? round4((baseCostVal || 0) + freightUnit) : price;
-      const item = { note: str(raw.note,500), ...(raw.serials ? {serials:Array.isArray(raw.serials)?raw.serials:String(raw.serials).split(/[;；\r\n]+/).map(x=>x.trim()).filter(Boolean)} : {}), ...(raw.batchNo ? {batchNo:str(raw.batchNo,40),prodDate:raw.prodDate||'',expDate:raw.expDate||''} : {}), ...(raw.taxMode ? {taxMode:raw.taxMode} : {}), ...(raw.taxRate!=='' && raw.taxRate!=null ? {taxRate:raw.taxRate} : {}),deductible:['true','是','1',true].includes(raw.deductible), productId: p.id, unit: String(raw.unit || p.unit).trim() || p.unit, qty, ...(dir === 'out' ? { sale: price } : { price: effectivePrice }), ...(lineFreight > 0 ? { baseCost: round4(baseCostVal || 0), freight: lineFreight, freightUnit } : {}) };
+      const item = { note: str(raw.note,500), ...(raw.serials ? {serials:Array.isArray(raw.serials)?raw.serials:String(raw.serials).split(/[;；\r\n]+/).map(x=>x.trim()).filter(Boolean)} : {}), ...(raw.batchNo ? {batchNo:str(raw.batchNo,40),prodDate:raw.prodDate||'',expDate:raw.expDate||''} : {}), ...(dir === 'in' && type === '期初入库' && (raw.origInDate !== undefined || raw.initAgeDate !== undefined || raw.initAgeBucket !== undefined) ? { origInDate: raw.origInDate ?? raw.initAgeDate ?? '', initAgeBucket: raw.initAgeBucket ?? '' } : {}), ...(raw.taxMode ? {taxMode:raw.taxMode} : {}), ...(raw.taxRate!=='' && raw.taxRate!=null ? {taxRate:raw.taxRate} : {}),deductible:['true','是','1',true].includes(raw.deductible), productId: p.id, unit: String(raw.unit || p.unit).trim() || p.unit, qty, ...(dir === 'out' ? { sale: price } : { price: effectivePrice }), ...(lineFreight > 0 ? { baseCost: round4(baseCostVal || 0), freight: lineFreight, freightUnit } : {}) };
       const g = groups.get(key) || { key, dir, type, date, wh, party: partyText, partyId: party ? party.id : '', address: str(raw.address, 200), handler: str(raw.handler, 32), useDept: useDeptText, planNo: planNoText, project: str(raw.project, 60), remark: str(raw.remark, 500), landedCost: 0, items: [], planAllocations: [] };
       const gItemIdx = g.items.length;
       if (Array.isArray(raw.planAllocations) && raw.planAllocations.length) {
@@ -6198,8 +6393,9 @@ function importStockDocs(ctx) {
       const saved = get(col, created[created.length - 1].id);
       put(col, { ...saved, importSource: { key: sourceKey, fingerprint } });
     }
-    audit(ctx, '批量导入单据', `${created.length} 张，${rows.length} 行${createdProducts.length ? `，新建商品 ${createdProducts.length} 个` : ''}`);
-    return { docs: created.length, rows, numbers: created.map(o => o.no), createdProducts };
+    const pendingApprovalCount = created.filter(o => o && o.status === '待审核').length;
+    audit(ctx, '批量导入单据', `${created.length} 张，${rows.length} 行${createdProducts.length ? `，新建商品 ${createdProducts.length} 个` : ''}${pendingApprovalCount ? `（其中 ${pendingApprovalCount} 张待审核）` : ''}`);
+    return { docs: created.length, rows, numbers: created.map(o => o.no), createdProducts, pendingApprovalCount };
   });
 }
 function approveStockDoc(ctx, id, pass, noTx=false) {
@@ -6992,8 +7188,13 @@ function saveTransfer(ctx, noTx = false) {
     const o = { id: uid(), no: nextNo(TRANSFER), from, to, date, time: hhmm(), handler: str(b.handler, 32), remark: str(b.remark, 500), items, status: '正常',
       creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString(), printCount: 0 };
     items.forEach(i => {
-      const out = moveStock(ctx, get('products', i.productId), -i.qty, '调拨出库', o.no, '调往' + whName(to), { date, wh: from, serials: i.serials });
-      const inp = moveStock(ctx, get('products', i.productId), i.qty, '调拨入库', o.no, '来自' + whName(from), { date, wh: to, price: out.unit, alloc: out.alloc, serials: i.serials });
+      const prodObj = get('products', i.productId);
+      const xferAgeLayers = extractWarehouseFifoAgeLayers(prodObj, from, i.qty, date);
+      const out = moveStock(ctx, prodObj, -i.qty, '调拨出库', o.no, '调往' + whName(to), { date, wh: from, serials: i.serials });
+      const batchAgeLayers = Array.isArray(out.alloc) && out.alloc.length
+        ? out.alloc.map(a => ({ qty: a.qty, origInDate: a.ageOriginKnown === false ? '' : (a.origInDate || a.inDate || ''), ageOriginKnown: a.ageOriginKnown === false ? false : !!(a.origInDate || a.inDate), ...(a.ageOriginBucket ? { ageOriginBucket: a.ageOriginBucket } : {}), ...(a.ageOriginEstimated ? { ageOriginEstimated: true } : {}) }))
+        : xferAgeLayers;
+      const inp = moveStock(ctx, get('products', i.productId), i.qty, '调拨入库', o.no, '来自' + whName(from), { date, wh: to, price: out.unit, alloc: out.alloc, serials: i.serials, ageLayers: batchAgeLayers });
       i.cost = out.unit;
       if (out.alloc) i.batches = out.alloc;
       if (out.binAlloc && out.binAlloc.length) i.fromBinAlloc = out.binAlloc;
@@ -8156,7 +8357,58 @@ function importProductsBatch(ctx, opts = {}) {
         if (!isDate(s)) { err(`${label}「${v}」格式不正确（应为 YYYY-MM-DD）`); return ''; }
         return s;
       };
-      const inDate = parseDateField('inDate', '入库日期', today());
+      const hasExplicitAgeInput = raw.origInDate !== undefined || raw.initAgeDate !== undefined || raw.initAgeBucket !== undefined;
+      const rawInDateStr = raw.inDate !== undefined && raw.inDate !== null ? String(raw.inDate).trim() : '';
+      const rawBookDateStr = raw.bookDate !== undefined && raw.bookDate !== null ? String(raw.bookDate).trim() : '';
+      let bookDate = today();
+      let origInDate = '', ageOriginKnown = false, ageOriginBucket = '', ageOriginEstimated = false, ageOriginLabel = '未知（不冒充今天）';
+      if (stockAction === 'opening') {
+        if (hasExplicitAgeInput) {
+          bookDate = rawBookDateStr ? parseDateField('bookDate', '记账日期', today()) : today();
+          try {
+            const ao = parseOpeningAgeOrigin({
+              origInDate: raw.origInDate !== undefined ? raw.origInDate : raw.initAgeDate,
+              initAgeBucket: raw.initAgeBucket,
+            }, { refDate: bookDate || today() });
+            origInDate = ao.origInDate;
+            ageOriginKnown = ao.ageOriginKnown;
+            ageOriginBucket = ao.ageOriginBucket;
+            ageOriginEstimated = ao.ageOriginEstimated;
+            ageOriginLabel = ao.ageOriginLabel;
+          } catch (e) { err(e.message); }
+        } else if (rawInDateStr) {
+          // Legacy callers passing only inDate (without explicit origInDate/initAgeBucket) keep backward compatibility
+          const legacyD = parseDateField('inDate', '入库日期', today());
+          bookDate = rawBookDateStr ? parseDateField('bookDate', '记账日期', legacyD) : legacyD;
+          if (legacyD) { origInDate = legacyD; ageOriginKnown = true; ageOriginLabel = legacyD; }
+        } else {
+          // Neither historical date nor legacy inDate provided: keep accounting date = today, mark aging UNKNOWN (never fake today!)
+          bookDate = rawBookDateStr ? parseDateField('bookDate', '记账日期', today()) : today();
+          origInDate = '';
+          ageOriginKnown = false;
+          ageOriginLabel = '未知（不冒充今天）';
+        }
+      } else {
+        bookDate = rawBookDateStr ? parseDateField('bookDate', '记账日期', today()) : parseDateField('inDate', '入库日期', today());
+        if (hasExplicitAgeInput) {
+          try {
+            const ao = parseOpeningAgeOrigin({
+              origInDate: raw.origInDate !== undefined ? raw.origInDate : raw.initAgeDate,
+              initAgeBucket: raw.initAgeBucket,
+            }, { refDate: bookDate || today() });
+            origInDate = ao.origInDate;
+            ageOriginKnown = ao.ageOriginKnown;
+            ageOriginBucket = ao.ageOriginBucket;
+            ageOriginEstimated = ao.ageOriginEstimated;
+            ageOriginLabel = ao.ageOriginLabel;
+          } catch (e) { err(e.message); }
+        } else {
+          origInDate = bookDate;
+          ageOriginKnown = !!bookDate;
+          ageOriginLabel = bookDate || '未知（不冒充今天）';
+        }
+      }
+      const inDate = ageOriginKnown && origInDate ? origInDate : bookDate;
       const prodDate = parseDateField('prodDate', '生产日期', '');
       const expDate = parseDateField('expDate', '有效期至', '');
 
@@ -8266,27 +8518,17 @@ function importProductsBatch(ctx, opts = {}) {
         err('已开启「纯商品数据库模式」，请改选「建档并普通入库」或「仅建/核对商品档案」');
       }
 
-      // Missing batch number policy (never silently guesses history)
-      let batchGenerated = false;
-      if (stockAction !== 'master_only' && qtyInBase > 0 && !batchNo) {
-        if (missingBatchPolicy === 'auto_traceable') {
-          batchNo = `IMP-${String(inDate || today()).replace(/-/g, '')}-R${String(line).padStart(3, '0')}`;
-          batchGenerated = true;
-          rowNotes.push(`缺失批号，将生成可追溯批号：${batchNo}`);
-        } else {
-          err('缺少批号（请补充批号，或在导入预览中选择「缺失批号时生成可追溯批号」）');
-        }
-      }
-
       const costKnown = costInBase !== undefined && costInBase !== null;
       if (stockAction !== 'master_only' && qtyInBase > 0 && !costKnown) {
         rowNotes.push('未填原入库单价，该批次成本将标记为「未知」');
       }
 
-      // Exact duplicate row detection vs same-batch-different-price layered notice
+      // P1-B FIX: Detect exact duplicate rows BEFORE auto-generating line-numbered batch numbers!
+      const ageOriginKey = ageOriginKnown ? (ageOriginBucket ? `B:${ageOriginBucket}` : `D:${origInDate}`) : 'UNK';
+      const origBatchNo = batchNo;
       let duplicateRow = false, duplicateOfLine = 0, sameBatchDiffPrice = false;
-      if (stockAction !== 'master_only' && qtyInBase > 0 && sku && batchNo && rowWhId) {
-        const exactKey = [normSku, rowWhId, batchNo, costKnown ? costInBase : 'UNK', qtyInBase, inDate, prodDate, expDate, sourceDocNo].join('|');
+      if (stockAction !== 'master_only' && qtyInBase > 0 && sku && rowWhId) {
+        const exactKey = [normSku, rowWhId, origBatchNo, costKnown ? costInBase : 'UNK', qtyInBase, ageOriginKey, prodDate, expDate, sourceDocNo].join('|');
         if (seenExactKeys.has(exactKey)) {
           duplicateRow = true;
           duplicateOfLine = seenExactKeys.get(exactKey);
@@ -8294,12 +8536,27 @@ function importProductsBatch(ctx, opts = {}) {
         } else {
           seenExactKeys.set(exactKey, line);
         }
+      }
+
+      // Missing batch number policy (never silently guesses history)
+      let batchGenerated = false;
+      if (stockAction !== 'master_only' && qtyInBase > 0 && !batchNo) {
+        if (missingBatchPolicy === 'auto_traceable') {
+          batchNo = `IMP-${String(bookDate || today()).replace(/-/g, '')}-R${String(line).padStart(3, '0')}`;
+          batchGenerated = true;
+          rowNotes.push(`缺失批号，将生成可追溯批号：${batchNo}`);
+        } else {
+          err('缺少批号（请补充批号，或在导入预览中选择「缺失批号时生成可追溯批号」）');
+        }
+      }
+
+      if (stockAction !== 'master_only' && qtyInBase > 0 && sku && batchNo && rowWhId) {
         const bpKey = `${normSku}|${rowWhId}|${batchNo}`;
-        const priceSig = `${costKnown ? costInBase : 'UNK'}|${inDate}|${sourceDocNo}`;
+        const priceSig = `${costKnown ? costInBase : 'UNK'}|${ageOriginKey}|${sourceDocNo}`;
         const set = seenBatchPriceKeys.get(bpKey) || new Set();
         if (set.size > 0 && !set.has(priceSig)) {
           sameBatchDiffPrice = true;
-          rowNotes.push('同批号不同单价/来源：将分层保留原单价，不合并覆盖');
+          rowNotes.push('同批号不同单价/来源或库龄日期：将分层保留，不合并覆盖');
         }
         set.add(priceSig);
         seenBatchPriceKeys.set(bpKey, set);
@@ -8309,23 +8566,36 @@ function importProductsBatch(ctx, opts = {}) {
         line, sku, normSku, existing, name: effName, spec: effSpec, unit: rawUnit || baseUnit, baseUnit,
         color, brand, remark, category: effCat, matchedCat, rawCat,
         whId: rowWhId, whName: rowWhId ? whName(rowWhId) : '',
-        batchNo, batchGenerated, inDate, prodDate, expDate, sourceDocNo,
+        batchNo, origBatchNo, batchGenerated, inDate, bookDate,
+        origInDate, ageOriginKnown, ageOriginBucket, ageOriginEstimated, ageOriginLabel, ageOriginKey,
+        prodDate, expDate, sourceDocNo,
         qty, qtyInBase, costRaw, costInBase, costKnown, price: priceRaw,
         duplicateRow, duplicateOfLine, sameBatchDiffPrice,
         catInfo, errors: rowErrs, notes: rowNotes,
       });
     });
 
-    // Repeat upload idempotency fingerprint
+    // P1-A FIX: Order-independent canonical business fingerprint (sorted rows, no line-number batch dependency)
+    const canonicalRows = parsedRows
+      .map(r => [r.normSku, r.whId, r.batchGenerated ? '__AUTO_MISSING_BATCH__' : r.origBatchNo, r.ageOriginKey, r.bookDate, r.qtyInBase, r.costKnown ? r.costInBase : 'UNK', r.prodDate, r.expDate, r.sourceDocNo])
+      .map(arr => JSON.stringify(arr))
+      .sort();
     const fpPayload = {
+      v: 2,
+      stockAction,
+      missingBatchPolicy,
+      rows: canonicalRows,
+    };
+    const importBatchKey = crypto.createHash('sha256').update(JSON.stringify(fpPayload), 'utf8').digest('hex').slice(0, 32);
+    const legacyFpPayload = {
       stockAction,
       wh: bodyWhRaw || '',
       missingBatchPolicy,
       rows: parsedRows.map(r => [r.normSku, r.whId, r.batchNo, r.inDate, r.qtyInBase, r.costKnown ? r.costInBase : 'UNK', r.prodDate, r.expDate, r.sourceDocNo]),
     };
-    const importBatchKey = crypto.createHash('sha256').update(JSON.stringify(fpPayload), 'utf8').digest('hex').slice(0, 32);
+    const legacyImportBatchKey = crypto.createHash('sha256').update(JSON.stringify(legacyFpPayload), 'utf8').digest('hex').slice(0, 32);
     const receipts = Array.isArray(getMeta('batchImportReceipts', [])) ? getMeta('batchImportReceipts', []) : [];
-    const alreadyImported = receipts.find(x => x && x.key === importBatchKey) || null;
+    const alreadyImported = receipts.find(x => x && (x.key === importBatchKey || x.legacyKey === importBatchKey || x.key === legacyImportBatchKey)) || null;
 
     // Category limit check
     const prevCats = Array.isArray(getMeta('settings', {}).categories) ? getMeta('settings', {}).categories : [];
@@ -8361,6 +8631,12 @@ function importProductsBatch(ctx, opts = {}) {
       batchNo: r.batchNo,
       batchGenerated: r.batchGenerated,
       inDate: r.inDate,
+      bookDate: r.bookDate,
+      origInDate: r.origInDate,
+      ageOriginKnown: r.ageOriginKnown,
+      ageOriginBucket: r.ageOriginBucket,
+      ageOriginEstimated: r.ageOriginEstimated,
+      ageOriginLabel: r.ageOriginLabel,
       prodDate: r.prodDate,
       expDate: r.expDate,
       sourceDocNo: r.sourceDocNo,
@@ -8472,12 +8748,12 @@ function importProductsBatch(ctx, opts = {}) {
     let batchRowsPosted = 0;
     if (stockAction === 'opening' || stockAction === 'inbound') {
       const docType = stockAction === 'opening' ? '期初入库' : '其他入库';
-      // Group positive rows by (whId, inDate) to produce clean traceable stockDocs
+      // Group positive rows by (whId, bookDate) to keep GL/accounting date strictly separated from historical aging date
       const byGroup = new Map();
       for (const r of parsedRows) {
         if (!(r.qtyInBase > 0)) continue;
-        const gk = `${r.whId}|${r.inDate}`;
-        if (!byGroup.has(gk)) byGroup.set(gk, { whId: r.whId, inDate: r.inDate, rows: [] });
+        const gk = `${r.whId}|${r.bookDate}`;
+        if (!byGroup.has(gk)) byGroup.set(gk, { whId: r.whId, bookDate: r.bookDate, rows: [] });
         byGroup.get(gk).rows.push(r);
       }
       for (const grp of byGroup.values()) {
@@ -8489,16 +8765,24 @@ function importProductsBatch(ctx, opts = {}) {
           const p = prodByNorm.get(r.normSku);
           const lineId = uid();
           const res = moveStock(ctx, p, r.qtyInBase, docType, docNo, r.sourceDocNo ? `批次导入（原单：${r.sourceDocNo}）` : '按批次导入', {
-            date: r.inDate,
+            date: r.bookDate,
             wh: grp.whId,
             storeId: docStoreId,
             price: r.costKnown ? r.costInBase : undefined,
             stockLineId: lineId,
+            ageOriginKnown: r.ageOriginKnown,
+            origInDate: r.origInDate,
+            ageOriginBucket: r.ageOriginBucket,
+            ageOriginEstimated: r.ageOriginEstimated,
             batch: {
               no: r.batchNo,
               prodDate: r.prodDate,
               expDate: r.expDate,
-              inDate: r.inDate,
+              inDate: r.ageOriginKnown && r.origInDate ? r.origInDate : r.bookDate,
+              ageOriginKnown: r.ageOriginKnown,
+              origInDate: r.origInDate,
+              ageOriginBucket: r.ageOriginBucket,
+              ageOriginEstimated: r.ageOriginEstimated,
               unitCost: r.costKnown ? r.costInBase : null,
               costKnown: r.costKnown,
               sourceKind: docType,
@@ -8516,6 +8800,10 @@ function importProductsBatch(ctx, opts = {}) {
             batchNo: r.batchNo,
             prodDate: r.prodDate,
             expDate: r.expDate,
+            ageOriginKnown: r.ageOriginKnown,
+            ...(r.origInDate ? { origInDate: r.origInDate } : {}),
+            ...(r.ageOriginBucket ? { ageOriginBucket: r.ageOriginBucket } : {}),
+            ...(r.ageOriginEstimated ? { ageOriginEstimated: true } : {}),
             batches: res.alloc,
             ...(res.layerId ? { layerId: res.layerId } : {}),
           });
@@ -8528,7 +8816,7 @@ function importProductsBatch(ctx, opts = {}) {
           type: docType,
           wh: grp.whId,
           ...(docStoreId ? { storeId: docStoreId } : {}),
-          date: grp.inDate,
+          date: grp.bookDate,
           time: hhmm(),
           party: '',
           handler: ctx.user.name || '',
@@ -8546,6 +8834,7 @@ function importProductsBatch(ctx, opts = {}) {
 
     const receipt = {
       key: importBatchKey,
+      legacyKey: legacyImportBatchKey,
       importedAt: new Date().toISOString(),
       operator: ctx.user.name || ctx.user.username || '',
       stockAction,
@@ -8681,7 +8970,18 @@ function importProducts(ctx, opts = {}) {
         } catch {}
       }
     }
+    const allowExistingZeroOpening = ctx.body?.allowExistingZeroOpening === true;
+    const activeLogProdIds = new Set(list('stockLogs').filter(l => l && !l.voided && !['作废冲回'].includes(l.kind)).map(l => l.productId));
     let created = 0, updated = 0, skipped = 0, costOverridden = 0, firstErrStatus = 400;
+    let stockPostedRows = 0, stockPostedQty = 0, stockSkippedExistingRows = 0, existingZeroNotPostedRows = 0, masterOnlyRows = 0;
+    const whTotalsMap = new Map();
+    const recordWhTotal = (wid, wName, qtyAdd) => {
+      if (!(qtyAdd > 0)) return;
+      const cur = whTotalsMap.get(wid) || { whId: wid, whName: wName || '主仓', rows: 0, qty: 0 };
+      cur.rows++;
+      cur.qty = round4(cur.qty + qtyAdd);
+      whTotalsMap.set(wid, cur);
+    };
     const PROD_CODE_MAX = { sku: 64, barcode: 64, regNo: 64, prodLicense: 64, defaultBin: 64, wh: 80 };
     rows.forEach((raw, i) => {
       const line = Number.isInteger(raw._row) ? raw._row : i + 2;
@@ -8696,6 +8996,7 @@ function importProducts(ctx, opts = {}) {
       let rowStatus = '错误', rowWhName = '', rowWhId = '', rowWhShared = false;
       let rowWhStatus = 'pending', rowWhError = '';
       let rowUnitErrors = [], rowBaseUnit = '', rowAllowedUnits = [];
+      let stockEffect = '', stockActionLabel = '', rowAgeOrigin = null;
       const err = m => { rowErrs.push(m); errors.push(`第 ${line} 行：${m}`); };
       const recordCatGroup = () => {
         if (!rawCat) return;
@@ -8755,6 +9056,15 @@ function importProducts(ctx, opts = {}) {
             catCandidates: catInfo.catCandidates,
             catReason: catInfo.catReason,
             catBlocking: !!catInfo.catBlocking,
+            stockEffect,
+            stockActionLabel,
+            ...(rowAgeOrigin ? {
+              origInDate: rowAgeOrigin.origInDate,
+              ageOriginKnown: rowAgeOrigin.ageOriginKnown,
+              ageOriginBucket: rowAgeOrigin.ageOriginBucket,
+              ageOriginEstimated: rowAgeOrigin.ageOriginEstimated,
+              ageOriginLabel: rowAgeOrigin.ageOriginLabel,
+            } : {}),
             errors: rowErrs, notes: rowNotes,
           });
         }
@@ -8792,14 +9102,17 @@ function importProducts(ctx, opts = {}) {
           try { fields.purchaseUrl = cleanPurchaseUrl(raw.purchaseUrl); } catch (e) { err(e.message); return finishPreview(); }
         }
       }
-      if (Object.hasOwn(raw, 'initAgeBucket') || Object.hasOwn(raw, 'initAgeDate')) {
-        const bRaw = raw.initAgeBucket !== undefined && raw.initAgeBucket !== null ? String(raw.initAgeBucket).trim() : '';
-        const dRaw = raw.initAgeDate !== undefined && raw.initAgeDate !== null ? String(raw.initAgeDate).trim() : '';
-        if (bRaw || dRaw) {
+      if (Object.hasOwn(raw, 'origInDate') || Object.hasOwn(raw, 'initAgeBucket') || Object.hasOwn(raw, 'initAgeDate')) {
+        const dRaw = String(raw.origInDate !== undefined ? raw.origInDate : (raw.initAgeDate !== undefined ? raw.initAgeDate : '')).trim();
+        const bRaw = String(raw.initAgeBucket !== undefined ? raw.initAgeBucket : '').trim();
+        if (dRaw || bRaw) {
           try {
-            const ia = normalizeInitAge(bRaw, dRaw);
-            fields.initAgeBucket = ia.initAgeBucket;
-            fields.initAgeDate = ia.initAgeDate;
+            const ao = parseOpeningAgeOrigin({ origInDate: dRaw, initAgeBucket: bRaw });
+            rowAgeOrigin = ao;
+            if (ao.ageOriginKnown) {
+              fields.initAgeBucket = ao.ageOriginBucket;
+              fields.initAgeDate = ao.origInDate;
+            }
           } catch (e) { err(e.message); return finishPreview(); }
         }
       }
@@ -9106,10 +9419,48 @@ function importProducts(ctx, opts = {}) {
       try { if (gap) fields.customValues = gap.cleanCustom(ctx, raw, old); } catch (e) { err(e.message); return finishPreview(); }
       const p = bySku.get(sku);
       if (p) {
-        if (!update) { skipped++; rowStatus = '跳过'; return finishPreview(); }
+        if (!update) {
+          skipped++; rowStatus = '跳过';
+          stockEffect = 'skipped';
+          stockActionLabel = '已跳过（编码已存在且未勾选更新）';
+          return finishPreview();
+        }
         rowStatus = '更新';
         const visStock = visibleStockOf(p);
-        if (stock !== undefined && +stock !== visStock) rowNotes.push(`已有商品不改库存（当前 ${visStock}）`);
+        const effUnit = fields.unit || p.unit || '个';
+        const hasAnyStockOrLogs = Math.abs(+p.stock || 0) > 1e-8 || Object.values(p.wh || {}).some(v => Math.abs(+v || 0) > 1e-8) || activeLogProdIds.has(p.id);
+        if (stock !== undefined && stock > 0) {
+          if (hasAnyStockOrLogs) {
+            stockEffect = 'skip_existing_stock';
+            stockActionLabel = `已有库存/流水（当前 ${visStock}），跳过期初防重复`;
+            stockSkippedExistingRows++;
+            rowNotes.push(`已有商品不改库存（当前 ${visStock}，防重复导入期初）`);
+          } else if (allowExistingZeroOpening) {
+            if (getMeta('settings', {}).productMasterOnly) {
+              err('已开启「纯商品数据库模式」，补录期初库存请改到「入库管理 → 期初入库」批量导入');
+              return finishPreview();
+            }
+            if (p.serial) {
+              err('启用序列号的商品不能通过表格补录期初库存，请用入库单逐件登记');
+              return finishPreview();
+            }
+            stockEffect = 'existing_zero_opening_in';
+            stockActionLabel = `补录期初 +${stock} ${effUnit} → ${rowWhName}`;
+            stockPostedRows++;
+            stockPostedQty = round4(stockPostedQty + stock);
+            recordWhTotal(rowWhId, rowWhName, stock);
+            rowNotes.push(`已有零库存且无流水：将补录期初库存 +${stock} ${effUnit} 至 ${rowWhName}`);
+          } else {
+            stockEffect = 'skip_existing_zero';
+            stockActionLabel = '仅更新档案（已有零库存未勾选补录，不入库）';
+            existingZeroNotPostedRows++;
+            rowNotes.push(`已有商品当前库存为 0 且无流水；默认不改库存，如需补录期初请勾选「为已有零库存商品补录期初」`);
+          }
+        } else {
+          stockEffect = 'master_only_zero';
+          stockActionLabel = '仅更新档案（不改库存）';
+          masterOnlyRows++;
+        }
         if (canC && cost !== undefined && +cost !== +p.cost) {
           if (whScope && visStock <= 0 && !forceCostUpdate) {
             rowNotes.push('成本价更新受系统库存成本保护规则约束');
@@ -9126,6 +9477,14 @@ function importProducts(ctx, opts = {}) {
             p.cost = cost;
           }
           put('products', p);
+          if (stockEffect === 'existing_zero_opening_in' && stock > 0) {
+            const rowStoreId = resolveDocStoreId(ctx, rowWhId);
+            const ageOpts = rowAgeOrigin
+              ? { ageOriginKnown: rowAgeOrigin.ageOriginKnown, origInDate: rowAgeOrigin.origInDate, ageOriginBucket: rowAgeOrigin.ageOriginBucket, ageOriginEstimated: rowAgeOrigin.ageOriginEstimated }
+              : { ageOriginKnown: false, origInDate: '' };
+            moveStock(ctx, p, stock, '期初库存', '', 'Excel 补录期初', { wh: rowWhId, storeId: rowStoreId, bin: rowBin || undefined, price: p.cost, ...ageOpts });
+            activeLogProdIds.add(p.id);
+          }
         }
         updated++;
         return finishPreview();
@@ -9172,6 +9531,18 @@ function importProducts(ctx, opts = {}) {
       }
       rowStatus = '新增';
       created++;
+      const newEffUnit = fields.unit || '个';
+      if (stock > 0) {
+        stockEffect = 'opening_in';
+        stockActionLabel = `期初入库 +${stock} ${newEffUnit} → ${rowWhName}`;
+        stockPostedRows++;
+        stockPostedQty = round4(stockPostedQty + stock);
+        recordWhTotal(rowWhId, rowWhName, stock);
+      } else {
+        stockEffect = 'master_only_zero';
+        stockActionLabel = '仅建档（期初数量为 0）';
+        masterOnlyRows++;
+      }
       if (!dryRun) {
         const whBinsInit = rowBin ? { [rowWhId]: rowBin } : undefined;
         const np = { id: uid(), sku, name, spec: '', color: '', brand: '', category: '', unit: '个', price: 0, safety: 0, remark: '', ...fields, ...(whBinsInit ? { whBins: whBinsInit } : {}), supplierPrice: canC && supplierPrice !== undefined ? supplierPrice : 0, cost: canC && cost !== undefined ? cost : 0, stock: 0, createdAt: today() };
@@ -9182,7 +9553,12 @@ function importProducts(ctx, opts = {}) {
         for (const u of (np.units || [])) if (u && u.barcode) registerCode(u.barcode, npKey, npLbl, 'unitBarcode', sku);
         if (!isAutoSkuRow) persistUsedProductSkus([sku]);
         const rowStoreId = resolveDocStoreId(ctx, rowWhId);
-        if (stock > 0) moveStock(ctx, np, stock, '期初库存', '', 'Excel 导入', { wh: rowWhId, storeId: rowStoreId, bin: rowBin || undefined, price: np.cost });
+        if (stock > 0) {
+          const ageOpts = rowAgeOrigin
+            ? { ageOriginKnown: rowAgeOrigin.ageOriginKnown, origInDate: rowAgeOrigin.origInDate, ageOriginBucket: rowAgeOrigin.ageOriginBucket, ageOriginEstimated: rowAgeOrigin.ageOriginEstimated }
+            : { ageOriginKnown: false, origInDate: '' };
+          moveStock(ctx, np, stock, '期初库存', '', 'Excel 导入', { wh: rowWhId, storeId: rowStoreId, bin: rowBin || undefined, price: np.cost, ...ageOpts });
+        }
       }
       finishPreview();
     });
@@ -9263,6 +9639,12 @@ function importProducts(ctx, opts = {}) {
           catConflict,
           catAmbiguous,
           catUnmatched,
+          stockPostedRows,
+          stockPostedQty,
+          stockSkippedExistingRows,
+          existingZeroNotPostedRows,
+          masterOnlyRows,
+          whTotals: [...whTotalsMap.values()].filter(w => isWhVisible(w.whId)),
         },
       };
     }
@@ -9290,8 +9672,9 @@ function importProducts(ctx, opts = {}) {
       setMeta('settings', s);
     }
     if (costOverridden > 0) audit(ctx, '导入强制覆盖成本价', `${costOverridden} 个有库存商品成本价被管理员强制覆盖`);
-    audit(ctx, '导入商品', `新增 ${created}，更新 ${updated}，跳过 ${skipped}${costOverridden ? `（覆盖成本 ${costOverridden}）` : ''}${createdCatsCount ? `（新建分类 ${createdCatsCount}）` : ''}`);
-    return { created, updated, skipped, costOverridden, createdCategories: createdCatsCount };
+    const whTotals = [...whTotalsMap.values()].filter(w => isWhVisible(w.whId));
+    audit(ctx, '导入商品', `新增 ${created}，更新 ${updated}，跳过 ${skipped}，入库 ${stockPostedRows} 行(+${stockPostedQty})${costOverridden ? `（覆盖成本 ${costOverridden}）` : ''}${createdCatsCount ? `（新建分类 ${createdCatsCount}）` : ''}`);
+    return { created, updated, skipped, costOverridden, createdCategories: createdCatsCount, stockPostedRows, stockPostedQty, stockSkippedExistingRows, existingZeroNotPostedRows, masterOnlyRows, whTotals };
   };
   return dryRun ? execute() : tx(execute);
 }
@@ -12172,6 +12555,9 @@ function restore(ctx) {
       if (inc.materialExportConfig && typeof inc.materialExportConfig === 'object') next.materialExportConfig = inc.materialExportConfig;
       if (inc.inventoryAlertConfig && typeof inc.inventoryAlertConfig === 'object' && !Array.isArray(inc.inventoryAlertConfig)) {
         try { next.inventoryAlertConfig = cleanInventoryAlertConfig(inc.inventoryAlertConfig); } catch {}
+      }
+      if (inc.importTemplateConfig && typeof inc.importTemplateConfig === 'object' && !Array.isArray(inc.importTemplateConfig)) {
+        try { next.importTemplateConfig = cleanImportTemplateConfig(inc.importTemplateConfig); } catch {}
       }
       if (Array.isArray(inc.scanParseRules)) next.scanParseRules = cleanScanParseRules(inc.scanParseRules);
       if (Array.isArray(inc.moduleOrder)) next.moduleOrder = inc.moduleOrder.map(x => str(x, 40)).filter(Boolean).slice(0, 60);
@@ -16979,6 +17365,22 @@ route('PUT', '/api/settings', ctx => {
       changes.push(`库存预警阈值：呆滞 ${s.inventoryAlertConfig.staleDays} 天，长期未消耗 ${s.inventoryAlertConfig.idleDays} 天`);
     }
   }
+  if ('importTemplateConfig' in b) {
+    if (b.importTemplateConfig === null) {
+      delete s.importTemplateConfig;
+      changes.push('导入模板列配置已恢复默认');
+    } else {
+      const cleaned = cleanImportTemplateConfig(b.importTemplateConfig);
+      const next = { ...(s.importTemplateConfig && typeof s.importTemplateConfig === 'object' ? s.importTemplateConfig : {}) };
+      for (const [m, cols] of Object.entries(cleaned)) {
+        if (cols === null) delete next[m];
+        else next[m] = cols;
+      }
+      if (Object.keys(next).length) s.importTemplateConfig = next;
+      else delete s.importTemplateConfig;
+      changes.push('导入模板列配置已更新');
+    }
+  }
   if ('scanParseRules' in b) {
     s.scanParseRules = cleanScanParseRules(b.scanParseRules);
     changes.push(`扫码解析规则已更新（${s.scanParseRules.length} 条）`);
@@ -18668,15 +19070,21 @@ route('GET', '/api/reports/dept-consumption', ctx => {
 function computeAgingAmountBuckets(layers, endQ, endA, asOf) {
   const endACents = Math.round((+endA || 0) * 100);
   if (endQ <= 1e-8 || endACents <= 0) {
-    return { age1Y: 0, age1_2Y: 0, age2_3Y: 0, age3YPlus: 0, ageSubTotal: 0 };
+    return { age1Y: 0, age1_2Y: 0, age2_3Y: 0, age3YPlus: 0, ageUnconfirmed: 0, unconfirmedQty: 0, ageSubTotal: 0 };
   }
   const now = new Date(asOf || today());
-  const daysOf = d => Math.max(0, Math.round((now - new Date(String(d || asOf || today()).slice(0, 10))) / 864e5));
-  const qBuckets = [0, 0, 0, 0];
+  const daysOf = d => Math.max(0, Math.round((now - new Date(String(d).slice(0, 10))) / 864e5));
+  const qBuckets = [0, 0, 0, 0, 0]; // 4th slot = unconfirmed / unknown historical date
   for (const x of layers) {
+    const q = +x.q || 0;
+    if (q <= 0) continue;
+    if (x.unconfirmed || !x.d || !isDate(String(x.d).slice(0, 10))) {
+      qBuckets[4] += q;
+      continue;
+    }
     const d = daysOf(x.d);
     const idx = d <= 365 ? 0 : d <= 730 ? 1 : d <= 1095 ? 2 : 3;
-    qBuckets[idx] += (+x.q || 0);
+    qBuckets[idx] += q;
   }
   const qSum = qBuckets.reduce((a, b) => a + b, 0) || endQ;
   const cents = qBuckets.map(q => Math.floor(endACents * (q / qSum)));
@@ -18684,13 +19092,15 @@ function computeAgingAmountBuckets(layers, endQ, endA, asOf) {
   if (rem !== 0) {
     // 将尾差分配到数量最大的非零档位，保证严格对平
     let target = 0, maxQ = -1;
-    for (let i = 0; i < 4; i++) if (qBuckets[i] > maxQ) { maxQ = qBuckets[i]; target = i; }
+    for (let i = 0; i < 5; i++) if (qBuckets[i] > maxQ) { maxQ = qBuckets[i]; target = i; }
     cents[target] += rem;
   }
   const vals = cents.map(c => round2(c / 100));
   return {
     age1Y: vals[0], age1_2Y: vals[1], age2_3Y: vals[2], age3YPlus: vals[3],
-    ageSubTotal: round2(vals[0] + vals[1] + vals[2] + vals[3]),
+    ageUnconfirmed: vals[4],
+    unconfirmedQty: round4(qBuckets[4]),
+    ageSubTotal: round2(vals[0] + vals[1] + vals[2] + vals[3] + vals[4]),
   };
 }
 function prepareMaterialData(ctx) {
@@ -18867,8 +19277,28 @@ function computeMaterialSummary(ctx, { from, to, wh = '', whIds = null, whKind =
         if (to && String(l.date || '').slice(0, 10) > to) continue;
         if (isInternalTransfer(l)) continue;
         if (l.qty > 0) {
-          const effDate = isOpening(l) && p.initAgeDate ? p.initAgeDate : l.date;
-          layers.push({ q: +l.qty, d: effDate });
+          if (Array.isArray(l.ageLayers) && l.ageLayers.length) {
+            for (const sl of l.ageLayers) {
+              const sq = +sl?.qty || 0;
+              if (sq <= 1e-8) continue;
+              if (sl.ageOriginKnown === false || !isDate(sl.origInDate)) {
+                layers.push({ q: sq, d: '', unconfirmed: true });
+                ageEstimated = true;
+              } else {
+                layers.push({ q: sq, d: sl.origInDate });
+                if (sl.ageOriginEstimated) ageEstimated = true;
+              }
+            }
+          } else if (l.ageOriginKnown === false) {
+            layers.push({ q: +l.qty, d: '', unconfirmed: true });
+            ageEstimated = true;
+          } else if (isDate(l.origInDate)) {
+            layers.push({ q: +l.qty, d: l.origInDate });
+            if (l.ageOriginEstimated) ageEstimated = true;
+          } else {
+            const effDate = isOpening(l) && p.initAgeDate ? p.initAgeDate : l.date;
+            layers.push({ q: +l.qty, d: effDate });
+          }
         }
         else {
           let n = -(+l.qty || 0);
@@ -18910,11 +19340,12 @@ function computeMaterialSummary(ctx, { from, to, wh = '', whIds = null, whKind =
       cumOutQ: ytd.outQ, cumOutA: canCost ? ytd.outA : null,
       endQ: r.endQ, endA: canCost ? r.endA : null,
       checkActual, checkBook: ck ? checkBook : null, checkDate: ck ? ck.date : '', checkDiff, checkStatus,
-      ageEstimated, ageUnknown,
+      ageEstimated, ageUnknown: ageUnknown || ageB.unconfirmedQty > 1e-8,
       age1Y: canCost ? ageB.age1Y : null,
       age1_2Y: canCost ? ageB.age1_2Y : null,
       age2_3Y: canCost ? ageB.age2_3Y : null,
       age3YPlus: canCost ? ageB.age3YPlus : null,
+      ageUnconfirmed: canCost ? ageB.ageUnconfirmed : null,
       ageSubTotal: canCost ? ageB.ageSubTotal : null,
     };
   });
