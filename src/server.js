@@ -8360,6 +8360,8 @@ function importProductsBatch(ctx, opts = {}) {
       const hasExplicitAgeInput = raw.origInDate !== undefined || raw.initAgeDate !== undefined || raw.initAgeBucket !== undefined;
       const rawInDateStr = raw.inDate !== undefined && raw.inDate !== null ? String(raw.inDate).trim() : '';
       const rawBookDateStr = raw.bookDate !== undefined && raw.bookDate !== null ? String(raw.bookDate).trim() : '';
+      const bookDateExplicit = stockAction === 'opening' ? !!rawBookDateStr : (!!rawBookDateStr || !!rawInDateStr);
+      const ageOriginExplicit = hasExplicitAgeInput || !!rawInDateStr;
       let bookDate = today();
       let origInDate = '', ageOriginKnown = false, ageOriginBucket = '', ageOriginEstimated = false, ageOriginLabel = '未知（不冒充今天）';
       if (stockAction === 'opening') {
@@ -8566,7 +8568,7 @@ function importProductsBatch(ctx, opts = {}) {
         line, sku, normSku, existing, name: effName, spec: effSpec, unit: rawUnit || baseUnit, baseUnit,
         color, brand, remark, category: effCat, matchedCat, rawCat,
         whId: rowWhId, whName: rowWhId ? whName(rowWhId) : '',
-        batchNo, origBatchNo, batchGenerated, inDate, bookDate,
+        batchNo, origBatchNo, batchGenerated, inDate, bookDate, bookDateExplicit, ageOriginExplicit,
         origInDate, ageOriginKnown, ageOriginBucket, ageOriginEstimated, ageOriginLabel, ageOriginKey,
         prodDate, expDate, sourceDocNo,
         qty, qtyInBase, costRaw, costInBase, costKnown, price: priceRaw,
@@ -8575,18 +8577,33 @@ function importProductsBatch(ctx, opts = {}) {
       });
     });
 
-    // P1-A FIX: Order-independent canonical business fingerprint (sorted rows, no line-number batch dependency)
+    // P1-A FIX (v3): Order-independent AND cross-day stable canonical business fingerprint
+    // Implicit default bookDate (today()) is omitted from v3 fingerprint so re-uploading the same undated file on another day is still caught.
     const canonicalRows = parsedRows
-      .map(r => [r.normSku, r.whId, r.batchGenerated ? '__AUTO_MISSING_BATCH__' : r.origBatchNo, r.ageOriginKey, r.bookDate, r.qtyInBase, r.costKnown ? r.costInBase : 'UNK', r.prodDate, r.expDate, r.sourceDocNo])
+      .map(r => {
+        const fpAgeKey = stockAction === 'opening' ? r.ageOriginKey : (r.ageOriginExplicit ? r.ageOriginKey : '');
+        const fpBookDate = r.bookDateExplicit ? r.bookDate : '';
+        return [r.normSku, r.whId, r.batchGenerated ? '__AUTO_MISSING_BATCH__' : r.origBatchNo, fpAgeKey, fpBookDate, r.qtyInBase, r.costKnown ? r.costInBase : 'UNK', r.prodDate, r.expDate, r.sourceDocNo];
+      })
       .map(arr => JSON.stringify(arr))
       .sort();
     const fpPayload = {
-      v: 2,
+      v: 3,
       stockAction,
       missingBatchPolicy,
       rows: canonicalRows,
     };
     const importBatchKey = crypto.createHash('sha256').update(JSON.stringify(fpPayload), 'utf8').digest('hex').slice(0, 32);
+    const v2CanonicalRows = parsedRows
+      .map(r => [r.normSku, r.whId, r.batchGenerated ? '__AUTO_MISSING_BATCH__' : r.origBatchNo, r.ageOriginKey, r.bookDate, r.qtyInBase, r.costKnown ? r.costInBase : 'UNK', r.prodDate, r.expDate, r.sourceDocNo])
+      .map(arr => JSON.stringify(arr))
+      .sort();
+    const v2ImportBatchKey = crypto.createHash('sha256').update(JSON.stringify({
+      v: 2,
+      stockAction,
+      missingBatchPolicy,
+      rows: v2CanonicalRows,
+    }), 'utf8').digest('hex').slice(0, 32);
     const legacyFpPayload = {
       stockAction,
       wh: bodyWhRaw || '',
@@ -8595,7 +8612,136 @@ function importProductsBatch(ctx, opts = {}) {
     };
     const legacyImportBatchKey = crypto.createHash('sha256').update(JSON.stringify(legacyFpPayload), 'utf8').digest('hex').slice(0, 32);
     const receipts = Array.isArray(getMeta('batchImportReceipts', [])) ? getMeta('batchImportReceipts', []) : [];
-    const alreadyImported = receipts.find(x => x && (x.key === importBatchKey || x.legacyKey === importBatchKey || x.key === legacyImportBatchKey)) || null;
+    const normReceipt = (r, matchedBy = 'fingerprint') => r ? {
+      key: r.key || '',
+      ...(r.v != null ? { v: r.v } : {}),
+      importedAt: String(r.importedAt || ''),
+      operator: String(r.operator || ''),
+      stockAction: String(r.stockAction || stockAction),
+      docNos: Array.isArray(r.docNos) ? r.docNos : [],
+      rowCount: Number.isFinite(Number(r.rowCount)) ? Number(r.rowCount) : undefined,
+      uniqueSkus: Number.isFinite(Number(r.uniqueSkus)) ? Number(r.uniqueSkus) : undefined,
+      batchRowsPosted: Number.isFinite(Number(r.batchRowsPosted)) ? Number(r.batchRowsPosted) : undefined,
+      totalQty: Number.isFinite(Number(r.totalQty)) ? Number(r.totalQty) : undefined,
+      matchedBy,
+    } : null;
+
+    let alreadyImported = null;
+    const directHit = receipts.find(x => x && (
+      x.key === importBatchKey || x.v3Key === importBatchKey ||
+      x.v2Key === importBatchKey || x.key === v2ImportBatchKey ||
+      x.legacyKey === importBatchKey || x.key === legacyImportBatchKey
+    ));
+    if (directHit) {
+      alreadyImported = normReceipt(directHit, directHit.key === importBatchKey || directHit.v3Key === importBatchKey ? 'fingerprint' : 'legacy_key');
+    } else if (parsedRows.length > 0) {
+      const incomingPosRows = parsedRows.filter(r => stockAction !== 'master_only' && r.qtyInBase > 0);
+      const allStockDocs = list('stockDocs');
+      const candWhs = [...new Set([bodyWhRaw || '', '', defaultResolved.whId || ''])];
+      for (const x of receipts) {
+        if (!x || x.stockAction !== stockAction || x.v === 3) continue;
+        const recDay = String(x.importedAt || '').slice(0, 10);
+        // (a) Legacy 8b0ba5b date-normalized hash match
+        if (isDate(recDay) && x.key) {
+          const recRows = parsedRows.map(r => {
+            const recInDate = r.ageOriginExplicit ? r.inDate : recDay;
+            const recBatch = r.batchGenerated ? `IMP-${recDay.replace(/-/g, '')}-R${String(r.line).padStart(3, '0')}` : r.batchNo;
+            return [r.normSku, r.whId, recBatch, recInDate, r.qtyInBase, r.costKnown ? r.costInBase : 'UNK', r.prodDate, r.expDate, r.sourceDocNo];
+          });
+          let matchedLegacyHash = false;
+          for (const cw of candWhs) {
+            const h = crypto.createHash('sha256').update(JSON.stringify({ stockAction, wh: cw, missingBatchPolicy, rows: recRows }), 'utf8').digest('hex').slice(0, 32);
+            if (h === x.key) { matchedLegacyHash = true; break; }
+          }
+          if (matchedLegacyHash) { alreadyImported = normReceipt(x, 'legacy_key'); break; }
+        }
+        // (b) Order-independent stockDocs reconstruction (read-only, handles upgraded legacy receipts & cross-day reordered re-uploads)
+        if (Array.isArray(x.docNos) && x.docNos.length && incomingPosRows.length > 0) {
+          const docNoSet = new Set(x.docNos);
+          const matchedDocs = allStockDocs.filter(d => d && d.status !== '已作废' && docNoSet.has(d.no));
+          const histItems = [];
+          for (const doc of matchedDocs) {
+            const dWh = doc.wh || DEFAULT_WH;
+            const dDate = String(doc.date || '').slice(0, 10);
+            for (const it of (doc.items || [])) {
+              const bMeta = Array.isArray(it.batches) && it.batches[0] ? it.batches[0] : null;
+              const prod = get('products', it.productId);
+              const itSku = normCodeKey(prod?.sku || '');
+              const rawB = String(it.batchNo || bMeta?.no || '').trim();
+              const itBatch = /^IMP-\d{8}-R\d+$/i.test(rawB) ? '__AUTO_MISSING_BATCH__' : rawB;
+              const itQty = round4(Number(it.qty) || 0);
+              const itCost = bMeta
+                ? (bMeta.costKnown === true && bMeta.unitCost != null ? round6(+bMeta.unitCost) : 'UNK')
+                : (it.price != null ? round6(+it.price) : 'UNK');
+              const itProdDate = String(it.prodDate || bMeta?.prodDate || '').trim();
+              const itExpDate = String(it.expDate || bMeta?.expDate || '').trim();
+              const itSrcNo = (bMeta?.sourceDocNo && bMeta.sourceDocNo !== doc.no)
+                ? String(bMeta.sourceDocNo).trim()
+                : (String(it.note || '').startsWith('原来源：') ? String(it.note).slice(4).trim() : '');
+              const itOrigD = isDate(it.origInDate) ? it.origInDate : (isDate(bMeta?.origInDate) ? bMeta.origInDate : '');
+              const itAgeKnownFalse = bMeta?.ageOriginKnown === false || it.ageOriginKnown === false;
+              const itAgeEst = !!(it.ageOriginEstimated || bMeta?.ageOriginEstimated);
+              const itAgeBucket = String(it.ageOriginBucket || bMeta?.ageOriginBucket || '').trim();
+              const itHasExplicitAge = itAgeKnownFalse || !!itOrigD;
+              const itAgeKey = itAgeKnownFalse ? 'U' : (itOrigD ? (itAgeEst && itAgeBucket ? `B:${itAgeBucket}` : `D:${itOrigD}`) : '');
+              const itDocDate = dDate || String(bMeta?.inDate || '').slice(0, 10);
+              const coreKey = JSON.stringify([itSku, dWh, itBatch, itQty, itCost, itProdDate, itExpDate, itSrcNo]);
+              histItems.push({ coreKey, itDocDate, itHasExplicitAge, itAgeKey });
+            }
+          }
+          if (histItems.length === incomingPosRows.length) {
+            const histByCore = new Map();
+            for (const hi of histItems) {
+              if (!histByCore.has(hi.coreKey)) histByCore.set(hi.coreKey, []);
+              histByCore.get(hi.coreKey).push(hi);
+            }
+            const incByCore = new Map();
+            for (const r of incomingPosRows) {
+              const coreKey = JSON.stringify([r.normSku, r.whId, r.batchGenerated ? '__AUTO_MISSING_BATCH__' : r.origBatchNo, r.qtyInBase, r.costKnown ? r.costInBase : 'UNK', r.prodDate, r.expDate, r.sourceDocNo]);
+              if (!incByCore.has(coreKey)) incByCore.set(coreKey, []);
+              incByCore.get(coreKey).push(r);
+            }
+            let allGroupsMatch = histByCore.size === incByCore.size;
+            const dateCompat = (r, hi) => {
+              if (r.bookDateExplicit && hi.itDocDate !== r.bookDate) return false;
+              if (r.ageOriginExplicit && r.ageOriginKey && r.ageOriginKey !== 'U') {
+                if (hi.itHasExplicitAge) return hi.itAgeKey === r.ageOriginKey;
+                return !!(r.origInDate && hi.itDocDate === r.origInDate);
+              }
+              if (!r.bookDateExplicit && (!r.ageOriginExplicit || r.ageOriginKey === 'U')) {
+                return hi.itAgeKey === 'U' || (!hi.itHasExplicitAge && (!isDate(recDay) || hi.itDocDate === recDay));
+              }
+              return true;
+            };
+            const canMatchBipartite = (incArr, histArr) => {
+              const matched = new Array(histArr.length).fill(-1);
+              const dfs = (u, seen) => {
+                for (let v = 0; v < histArr.length; v++) {
+                  if (seen[v] || !dateCompat(incArr[u], histArr[v])) continue;
+                  seen[v] = true;
+                  if (matched[v] === -1 || dfs(matched[v], seen)) { matched[v] = u; return true; }
+                }
+                return false;
+              };
+              for (let u = 0; u < incArr.length; u++) {
+                if (!dfs(u, new Array(histArr.length).fill(false))) return false;
+              }
+              return true;
+            };
+            if (allGroupsMatch) {
+              for (const [ck, incArr] of incByCore.entries()) {
+                const histArr = histByCore.get(ck);
+                if (!histArr || histArr.length !== incArr.length || !canMatchBipartite(incArr, histArr)) {
+                  allGroupsMatch = false;
+                  break;
+                }
+              }
+            }
+            if (allGroupsMatch) { alreadyImported = normReceipt(x, 'legacy_docs'); break; }
+          }
+        }
+      }
+    }
 
     // Category limit check
     const prevCats = Array.isArray(getMeta('settings', {}).categories) ? getMeta('settings', {}).categories : [];
@@ -8693,7 +8839,12 @@ function importProductsBatch(ctx, opts = {}) {
       };
     }
 
-    if (blockingReimp) fail(`检测到完全相同的批次导入已于 ${String(alreadyImported.importedAt || '').slice(0, 19).replace('T', ' ')} 提交过（单号：${(alreadyImported.docNos || []).join('、')}），请勿重复入库`, 409);
+    if (blockingReimp) {
+      const repAt = alreadyImported.importedAt ? String(alreadyImported.importedAt).slice(0, 19).replace('T', ' ') : '历史版本';
+      const repDocs = (alreadyImported.docNos || []).length ? alreadyImported.docNos.join('、') : '无入库单';
+      const repSrc = alreadyImported.matchedBy === 'legacy_docs' ? '（历史单据升级核对匹配）' : (alreadyImported.matchedBy === 'legacy_key' ? '（历史导入记录匹配）' : '');
+      fail(`检测到完全相同的批次导入已于 ${repAt} 提交过${repSrc}（单号：${repDocs}），请勿重复入库；如确属独立来源请勾选确认再次导入`, 409);
+    }
     if (categoryLimitError) fail(categoryLimitError, 400);
     if (rowErrCount > 0) fail(parsedRows.find(r => r.errors.length)?.errors[0] || '导入校验未通过', 400);
     if (blockingDup) fail(`发现 ${dupRowsCount} 行疑似完全重复数据，请核实后再勾选确认或删除重复行`, 409);
@@ -8833,7 +8984,9 @@ function importProductsBatch(ctx, opts = {}) {
     }
 
     const receipt = {
+      v: 3,
       key: importBatchKey,
+      v2Key: v2ImportBatchKey,
       legacyKey: legacyImportBatchKey,
       importedAt: new Date().toISOString(),
       operator: ctx.user.name || ctx.user.username || '',
@@ -12373,7 +12526,7 @@ function backup() {
   data.openApi = openApi?.backup();
   data.ecommerceAnalytics = ecommerceAnalytics?.backup();
   const roles = db.prepare('SELECT id, name, perms, created_at FROM roles').all();
-  return { app: 'XERP', version: VERSION, schemaVersion: 2, ledgerId: getLedgerId(), sourceDeploymentId: getDeploymentId(), serverInstanceId: getLedgerId(), legacyCategories: [...new Set([...(getMeta('settings',{}).categories||[]),...data.products.map(p=>p.category)].filter(v=>{if(!v||typeof v!=='string'||v.length>500)return false;try{categoryName(v);return false;}catch{return true;}}))], exportedAt: new Date().toISOString(), settings: getMeta('settings', {}), counters: getMeta('counters', {}), usedDocNos: getMeta('usedDocNos', {}), usedProductSkus: getUsedProductSkus(), productSkuSeq: getProductSkuSeq(), roles, data };
+  return { app: 'XERP', version: VERSION, schemaVersion: 2, ledgerId: getLedgerId(), sourceDeploymentId: getDeploymentId(), serverInstanceId: getLedgerId(), legacyCategories: [...new Set([...(getMeta('settings',{}).categories||[]),...data.products.map(p=>p.category)].filter(v=>{if(!v||typeof v!=='string'||v.length>500)return false;try{categoryName(v);return false;}catch{return true;}}))], exportedAt: new Date().toISOString(), settings: getMeta('settings', {}), counters: getMeta('counters', {}), usedDocNos: getMeta('usedDocNos', {}), usedProductSkus: getUsedProductSkus(), productSkuSeq: getProductSkuSeq(), batchImportReceipts: getMeta('batchImportReceipts', []), roles, data };
 }
 function restore(ctx) {
   const b = ctx.body || {};
@@ -12605,6 +12758,12 @@ function restore(ctx) {
       }
     }
     setMeta('productSkuSeq', nextProdSkuSeq);
+    if (Array.isArray(b.batchImportReceipts)) {
+      const cleanReceipts = b.batchImportReceipts
+        .filter(r => r && typeof r === 'object' && !Array.isArray(r) && typeof r.key === 'string' && r.key.trim())
+        .slice(0, 200);
+      setMeta('batchImportReceipts', cleanReceipts);
+    }
     const incomingLedgerId = (typeof b.ledgerId === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(b.ledgerId))
       ? b.ledgerId
       : ((typeof b.serverInstanceId === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(b.serverInstanceId)) ? b.serverInstanceId : '');

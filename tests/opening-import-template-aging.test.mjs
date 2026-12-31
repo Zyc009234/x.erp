@@ -398,3 +398,123 @@ test('4. Historical aging separation, unknown-date honesty, multi-wh/batch, tran
   const msRest = await req('GET', `/api/reports/material-summary?from=2026-01-01&to=${td}&wh=${wh2.id}`, undefined, adminToken);
   assert.equal(msRest.data.rows.find(r => r.productId === pMix.id).age3YPlus, 200);
 });
+
+test('5. Branch 1 (Z 20:49): cross-day undated repeat guard, distinct explicit sources, and upgraded legacy 8b0ba5b receipts', async t => {
+  const { req, adminToken } = await startServer(t);
+  const crypto = await import('node:crypto');
+  const d0 = (await req('GET', '/api/data', undefined, adminToken)).data;
+  const wh1 = d0.data.warehouses[0];
+
+  // (a) Cross-day undated repeat import (opening with origInDate only + inbound with blank date)
+  const openUndated = [
+    { sku: 'XD-OP-1', name: '跨日期初一', unit: '件', batchNo: 'XO1', origInDate: '2024-05-01', cost: 10, stock: 5, wh: wh1.name },
+    { sku: 'XD-OP-2', name: '跨日期初二', unit: '件', batchNo: 'XO2', origInDate: '', cost: 20, stock: 3, wh: wh1.name },
+  ];
+  assert.equal((await req('POST', '/api/products/import', { rows: openUndated, importMode: 'batch', stockAction: 'opening', missingBatchPolicy: 'block' }, adminToken)).status, 200);
+
+  const inbUndated = [
+    { sku: 'XD-IN-1', name: '跨日入库一', unit: '件', batchNo: 'XI1', cost: 15, stock: 4, wh: wh1.name },
+  ];
+  assert.equal((await req('POST', '/api/products/import', { rows: inbUndated, importMode: 'batch', stockAction: 'inbound', missingBatchPolicy: 'block' }, adminToken)).status, 200);
+
+  // Backdate stored receipts & doc dates via backup/restore to simulate Day 1 = 2026-12-20 (different from today 2026-12-31)
+  const bak1 = (await req('GET', '/api/backup', undefined, adminToken)).data;
+  bak1.batchImportReceipts = (bak1.batchImportReceipts || []).map(r => ({
+    ...r,
+    importedAt: '2026-12-20T08:30:00.000Z',
+    v: undefined,
+    key: r.v2Key || r.key,
+    v2Key: undefined,
+    legacyKey: undefined,
+  }));
+  for (const d of (bak1.data.stockDocs || [])) d.date = '2026-12-20';
+  assert.equal((await req('POST', '/api/restore', bak1, adminToken)).status, 200);
+
+  // Re-upload opening on 2026-12-31 (reversed order, no bookDate) -> MUST be blocked!
+  const pvOpenXD = await req('POST', '/api/products/import/preview', { rows: [...openUndated].reverse(), importMode: 'batch', stockAction: 'opening', missingBatchPolicy: 'block' }, adminToken);
+  assert.equal(pvOpenXD.status, 200, pvOpenXD.text);
+  assert.equal(pvOpenXD.data.canConfirm, false, 'cross-day undated opening repeat MUST be blocked');
+  assert.ok(pvOpenXD.data.alreadyImported, 'alreadyImported must be populated');
+  assert.equal(String(pvOpenXD.data.alreadyImported.importedAt).slice(0, 10), '2026-12-20');
+  assert.equal((await req('POST', '/api/products/import', { rows: [...openUndated].reverse(), importMode: 'batch', stockAction: 'opening', missingBatchPolicy: 'block' }, adminToken)).status, 409);
+
+  // Re-upload inbound on 2026-12-31 (no date) -> MUST be blocked!
+  const pvInbXD = await req('POST', '/api/products/import/preview', { rows: inbUndated, importMode: 'batch', stockAction: 'inbound', missingBatchPolicy: 'block' }, adminToken);
+  assert.equal(pvInbXD.status, 200, pvInbXD.text);
+  assert.equal(pvInbXD.data.canConfirm, false, 'cross-day undated inbound repeat MUST be blocked');
+  assert.ok(pvInbXD.data.alreadyImported);
+  assert.equal((await req('POST', '/api/products/import', { rows: inbUndated, importMode: 'batch', stockAction: 'inbound', missingBatchPolicy: 'block' }, adminToken)).status, 409);
+  // Explicit allowReimport=true permits legitimate repeat
+  assert.equal((await req('POST', '/api/products/import', { rows: inbUndated, importMode: 'batch', stockAction: 'inbound', missingBatchPolicy: 'block', allowReimport: true }, adminToken)).status, 200);
+
+  // (b) Distinct explicit bookDate or sourceDocNo MUST NOT be falsely blocked
+  const expD1 = [{ sku: 'EX-SRC-1', name: '显式来源', unit: '件', batchNo: 'ES1', bookDate: '2026-12-29', cost: 10, stock: 2, wh: wh1.name, sourceDocNo: 'PO-A' }];
+  assert.equal((await req('POST', '/api/products/import', { rows: expD1, importMode: 'batch', stockAction: 'inbound', missingBatchPolicy: 'block' }, adminToken)).status, 200);
+  const expD2 = [{ ...expD1[0], bookDate: '2026-12-30' }];
+  const pvExpD2 = await req('POST', '/api/products/import/preview', { rows: expD2, importMode: 'batch', stockAction: 'inbound', missingBatchPolicy: 'block' }, adminToken);
+  assert.equal(pvExpD2.data.canConfirm, true, 'different explicit bookDate must be allowed');
+  assert.equal(pvExpD2.data.alreadyImported, null);
+  const expSrc2 = [{ ...expD1[0], sourceDocNo: 'PO-B' }];
+  const pvExpSrc2 = await req('POST', '/api/products/import/preview', { rows: expSrc2, importMode: 'batch', stockAction: 'inbound', missingBatchPolicy: 'block' }, adminToken);
+  assert.equal(pvExpSrc2.data.canConfirm, true, 'different sourceDocNo must be allowed');
+  assert.equal(pvExpSrc2.data.alreadyImported, null);
+
+  // (c) Upgraded legacy 8b0ba5b receipt + legacy stockDoc (auto-generated IMP-20261220-R002/R003, no v/v2Key/v3Key/ageOriginKnown)
+  const legDay = '2026-12-20';
+  const legDocNo = 'RK20261220901';
+  const legP1 = (await req('POST', '/api/products', { sku: 'LEG-1', name: '老版物料一', unit: '件', batch: true, stock: 4, wh: wh1.id, cost: 11 }, adminToken)).data;
+  const legP2 = (await req('POST', '/api/products', { sku: 'LEG-2', name: '老版物料二', unit: '件', batch: true, stock: 6, wh: wh1.id, cost: 22 }, adminToken)).data;
+  const legRowsHash = [
+    ['leg-1', wh1.id, 'IMP-20261220-R002', legDay, 4, 11, '', '', ''],
+    ['leg-2', wh1.id, 'IMP-20261220-R003', legDay, 6, 22, '', '', ''],
+  ];
+  const legKey = crypto.createHash('sha256').update(JSON.stringify({ stockAction: 'opening', wh: '', missingBatchPolicy: 'auto_traceable', rows: legRowsHash }), 'utf8').digest('hex').slice(0, 32);
+  const bak2 = (await req('GET', '/api/backup', undefined, adminToken)).data;
+  bak2.data.stockDocs.push({
+    id: 'legdoc901',
+    no: legDocNo,
+    dir: 'in',
+    type: '期初入库',
+    wh: wh1.id,
+    date: legDay,
+    time: '09:00',
+    party: '',
+    handler: '老版管理员',
+    remark: '按批次导入生成（2 条批次记录）',
+    status: '正常',
+    items: [
+      { lineId: 'll1', productId: legP1.id, unit: '件', qty: 4, price: 11, note: '按批次导入', batchNo: 'IMP-20261220-R002', prodDate: '', expDate: '', batches: [{ no: 'IMP-20261220-R002', inDate: legDay, unitCost: 11, costKnown: true, qty: 4, sourceDocNo: legDocNo }] },
+      { lineId: 'll2', productId: legP2.id, unit: '件', qty: 6, price: 22, note: '按批次导入', batchNo: 'IMP-20261220-R003', prodDate: '', expDate: '', batches: [{ no: 'IMP-20261220-R003', inDate: legDay, unitCost: 22, costKnown: true, qty: 6, sourceDocNo: legDocNo }] },
+    ],
+    createdAt: '2026-12-20T09:00:00.000Z',
+  });
+  bak2.batchImportReceipts = [
+    { key: legKey, importedAt: '2026-12-20T09:00:00.000Z', operator: '老版管理员', stockAction: 'opening', docNos: [legDocNo], rowCount: 2, uniqueSkus: 2, batchRowsPosted: 2, totalQty: 10 },
+    ...(bak2.batchImportReceipts || []),
+  ];
+  assert.equal((await req('POST', '/api/restore', bak2, adminToken)).status, 200);
+
+  // Re-upload REVERSED order on 2026-12-31 with blank batchNo & auto_traceable & no bookDate -> MUST match upgraded legacy receipt!
+  const legReuploadRev = [
+    { sku: 'LEG-2', name: '老版物料二', unit: '件', batchNo: '', cost: 22, stock: 6, wh: wh1.name },
+    { sku: 'LEG-1', name: '老版物料一', unit: '件', batchNo: '', cost: 11, stock: 4, wh: wh1.name },
+  ];
+  const pvLeg = await req('POST', '/api/products/import/preview', { rows: legReuploadRev, importMode: 'batch', stockAction: 'opening', missingBatchPolicy: 'auto_traceable' }, adminToken);
+  assert.equal(pvLeg.status, 200, pvLeg.text);
+  assert.equal(pvLeg.data.canConfirm, false, 'upgraded legacy 8b0ba5b receipt MUST block reversed cross-day re-upload');
+  assert.ok(pvLeg.data.alreadyImported);
+  assert.deepEqual(pvLeg.data.alreadyImported.docNos, [legDocNo]);
+  assert.equal(pvLeg.data.alreadyImported.operator, '老版管理员');
+  assert.equal(pvLeg.data.alreadyImported.rowCount, 2);
+  assert.equal(pvLeg.data.alreadyImported.totalQty, 10);
+  const cLegBlock = await req('POST', '/api/products/import', { rows: legReuploadRev, importMode: 'batch', stockAction: 'opening', missingBatchPolicy: 'auto_traceable' }, adminToken);
+  assert.equal(cLegBlock.status, 409);
+
+  // Historical doc must remain untouched
+  const afterData = (await req('GET', '/api/data', undefined, adminToken)).data.data;
+  const origDoc = afterData.stockDocs.find(d => d.no === legDocNo);
+  assert.ok(origDoc && origDoc.date === legDay && origDoc.items.length === 2);
+
+  // Explicit allowReimport=true succeeds for genuine independent re-import
+  assert.equal((await req('POST', '/api/products/import', { rows: legReuploadRev, importMode: 'batch', stockAction: 'opening', missingBatchPolicy: 'auto_traceable', allowReimport: true }, adminToken)).status, 200);
+});
