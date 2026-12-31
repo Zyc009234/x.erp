@@ -2120,14 +2120,7 @@ function saveEntity(ctx, col, id, noTx = false) {
       }
       // Enforce unified total unique category cap on product custom category entry
       if (r.category && (!rec || r.category !== rec.category)) {
-        const sCats = getMeta('settings', {}).categories || [];
-        const existingRaw = [...sCats, ...list('products').map(p => p.category).filter(Boolean)];
-        const catLegacy = new Set(existingRaw);
-        const existingPaths = categoryPaths(existingRaw, catLegacy);
-        const nextPaths = categoryPaths([...existingPaths, r.category], catLegacy);
-        if (nextPaths.length > Math.max(MAX_CATEGORIES, existingPaths.length)) {
-          fail(`商品分类总数已达上限（最多 ${MAX_CATEGORIES} 个，含父级），请先在分类管理中整理已有分类或选择现有分类`, 400);
-        }
+        assertProductCategoryWithinCap(r.category, rec ? rec.category : '');
       }
       // Allocate / record SKU only after all validations pass
       if (!rec && !r.sku) {
@@ -11516,6 +11509,10 @@ function restore(ctx) {
   const rollback=path.join(BACKUP_DIR,'pre-restore-'+Date.now()+'.db');
   db.prepare('VACUUM INTO ?').run(rollback);pmSnapshotFiles(rollback);
   tx(() => {
+    const prevProdCount = list('products').length;
+    const prevOrderCount = list('sales').length + list('purchases').length + list('stockDocs').length;
+    const prevCatCount = (getMeta('settings', {}).categories || []).length;
+    const isFreshEmptyTarget = prevProdCount === 0 && prevOrderCount === 0 && prevCatCount <= CATS.length;
     for(const p of src.products)if(p.category!=null&&!legacy.has(p.category))p.category=categoryName(p.category,true);
     writeAll(src);
     if (b.settings && typeof b.settings === 'object' && !Array.isArray(b.settings)) {
@@ -11542,7 +11539,9 @@ function restore(ctx) {
       if (inc.printTplActive && typeof inc.printTplActive === 'object') next.printTplActive = inc.printTplActive;
       if (Array.isArray(inc.categories)) next.categories = categoryPaths(inc.categories,legacy);
       const restoreBaseCount = categoryPaths([...(cur.categories || []), ...(src.products || []).map(p => p.category).filter(Boolean)], legacy).length;
-      if (next.categories?.length > Math.max(MAX_CATEGORIES, restoreBaseCount)) fail(`商品分类最多 ${MAX_CATEGORIES} 个（含父级）`);
+      const RESTORE_CAT_CEILING = Math.max(MAX_CATEGORIES * 10, 100000);
+      const restoreCatMax = isFreshEmptyTarget ? Math.max(RESTORE_CAT_CEILING, restoreBaseCount) : Math.max(MAX_CATEGORIES, restoreBaseCount);
+      if (next.categories?.length > restoreCatMax) fail(`商品分类最多 ${isFreshEmptyTarget ? restoreCatMax : MAX_CATEGORIES} 个（含父级）`);
       if (Array.isArray(inc.departments)) next.departments = inc.departments.map(x => str(x, 40)).filter(Boolean).slice(0, 200);
       if (Array.isArray(inc.expCats)) next.expCats = inc.expCats.map(x => str(x, 40)).filter(Boolean).slice(0, 100);
       const eflow = inc.expenseFlow || inc.expFlow;
@@ -16642,6 +16641,17 @@ function categoryName(raw,allowEmpty=false){
   return parts.join('/');
 }
 const categoryMatch=(value,parent)=>value===parent||String(value||'').startsWith(parent+'/');
+function assertProductCategoryWithinCap(category, currentCategory = '') {
+  if (!category || (currentCategory && category === currentCategory)) return;
+  const sCats = getMeta('settings', {}).categories || [];
+  const existingRaw = [...sCats, ...list('products').map(p => p.category).filter(Boolean)];
+  const catLegacy = new Set(existingRaw);
+  const existingPaths = categoryPaths(existingRaw, catLegacy);
+  const nextPaths = categoryPaths([...existingPaths, category], catLegacy);
+  if (nextPaths.length > Math.max(MAX_CATEGORIES, existingPaths.length)) {
+    fail(`商品分类总数已达上限（最多 ${MAX_CATEGORIES} 个，含父级），请先在分类管理中整理已有分类或选择现有分类`, 400);
+  }
+}
 function categoryPaths(values,legacy=new Set()){
   const result=new Set();
   for(const value of values){
@@ -21642,6 +21652,7 @@ route('POST', '/api/products/variants', ctx => tx(() => {
   if (cList.length * sList.length > 100) fail('单次最多批量生成 100 个颜色/尺码组合');
   const unit = str(b.unit, 16) || defaultUnit();
   const category = categoryName(b.category || '', true);
+  if (category) assertProductCategoryWithinCap(category);
   if (useCategoryRule) {
     const ruleCheck = catSkuRules.resolveCategoryRule(getMeta('settings', {}).categorySkuRules || {}, category, categoryName);
     if (!ruleCheck.matched) fail('请填写基础编码（SKU 前缀），或选择已配置编码规则的商品分类', 400);

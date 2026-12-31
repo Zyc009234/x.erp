@@ -525,3 +525,84 @@ test('Branch 4 (Z 22:02): product custom category cap parity at 10k and non-incr
   assert.equal(rPrune.status, 200, rPrune.text);
   assert.equal(rPrune.json.categories.length, 10000);
 });
+
+test('R2 category cap parity: POST /api/products/variants enforces 10,000 cap & fresh empty ledger restores 10,003-category backup', async (t) => {
+  const startCapServer = async (prefix) => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    const port = await freePort();
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const proc = spawn(process.execPath, [
+      path.join(ROOT, 'src', 'server.js'),
+      '--data', dataDir, '--host', '127.0.0.1', '--port', String(port),
+    ], { stdio: 'ignore', env: { ...process.env, XERP_NO_DEMO: '1', XERP_STATS_URL: '', XERP_FEEDBACK_URL: '', XERP_CLOUD_URL: '' } });
+    t.after(async () => {
+      if (proc.exitCode === null) {
+        await new Promise(resolve => { proc.once('exit', resolve); proc.kill('SIGTERM'); setTimeout(() => { try { proc.kill('SIGKILL'); } catch {} resolve(); }, 3000); });
+      }
+      try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch {}
+    });
+    await waitReady(baseUrl);
+    const { req, setToken } = makeClient(baseUrl);
+    const login = await req('POST', '/api/login', { username: 'admin', password: 'admin123' });
+    assert.equal(login.status, 200);
+    setToken(login.json.token);
+    return { req };
+  };
+
+  // Build a valid 10,003-category backup from a clean server, then restore into a brand-new empty server
+  const sA = await startCapServer('xerp-catcap-r2a-');
+  const { all: cats10k, leaves } = buildHierarchicalCats(10000);
+  const rSet = await sA.req('PUT', '/api/categories', { list: cats10k });
+  assert.equal(rSet.status, 200, rSet.text);
+
+  // 1) POST /api/products/variants with a NEW category at 10,000 MUST be blocked (400)
+  const rVarNew = await sA.req('POST', '/api/products/variants', {
+    baseSku: 'VAR-OVER',
+    baseName: '超限变体',
+    colors: '黑,白',
+    unit: '件',
+    category: '全新变体超限分类',
+  });
+  assert.equal(rVarNew.status, 400, rVarNew.text);
+  assert.match(rVarNew.json?.error || rVarNew.text, /10000/);
+
+  // 2) POST /api/products/variants using an EXISTING category at 10,000 MUST succeed (200)
+  const rVarExist = await sA.req('POST', '/api/products/variants', {
+    baseSku: 'VAR-OK',
+    baseName: '合法变体',
+    colors: '黑,白',
+    unit: '件',
+    category: leaves[0],
+  });
+  assert.equal(rVarExist.status, 200, rVarExist.text);
+  assert.equal(rVarExist.json.createdCount, 2);
+
+  // 3) Create a 10,003-category historical backup & restore into a brand-new EMPTY ledger -> 200!
+  const bk = await sA.req('GET', '/api/backup');
+  assert.equal(bk.status, 200, bk.text);
+  const over10003 = [...cats10k, '历史迁移分类1', '历史迁移分类2', '历史迁移分类3'];
+  const histBk = JSON.parse(JSON.stringify(bk.json));
+  (histBk.data?.settings || histBk.settings).categories = over10003;
+
+  const sEmpty = await startCapServer('xerp-catcap-r2b-');
+  const rRst = await sEmpty.req('POST', '/api/restore', histBk);
+  assert.equal(rRst.status, 200, rRst.text);
+  const rCatsAfter = await sEmpty.req('GET', '/api/data');
+  assert.equal((rCatsAfter.json.settings || rCatsAfter.json.data?.settings).categories.length, 10003);
+
+  // 4) Subsequent growth on restored 10,003-category ledger MUST be blocked (product, variant, list)
+  const rGrowProd = await sEmpty.req('POST', '/api/products', { sku: 'OVER-P', name: '超额商品', unit: '件', category: '历史迁移新增4' });
+  assert.equal(rGrowProd.status, 400);
+  const rGrowVar = await sEmpty.req('POST', '/api/products/variants', { baseSku: 'OVER-V', baseName: '超额变体', colors: '红', unit: '件', category: '历史迁移新增4' });
+  assert.equal(rGrowVar.status, 400);
+  const rGrowList = await sEmpty.req('PUT', '/api/categories', { list: [...over10003, '历史迁移新增4'] });
+  assert.equal(rGrowList.status, 400);
+
+  // 5) Non-increasing rename & delete on restored 10,003-category ledger MUST succeed (200)
+  const rRen = await sEmpty.req('PUT', '/api/categories', { rename: { from: '历史迁移分类1', to: '历史迁移分类1改' } });
+  assert.equal(rRen.status, 200, rRen.text);
+  assert.equal(rRen.json.categories.length, 10003);
+  const rDel = await sEmpty.req('PUT', '/api/categories', { remove: '历史迁移分类2' });
+  assert.equal(rDel.status, 200, rDel.text);
+  assert.equal(rDel.json.categories.length, 10002);
+});

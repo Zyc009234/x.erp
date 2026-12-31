@@ -15045,6 +15045,21 @@ function prodVariantModal() {
     ],
     okText: '批量生成 SKU',
     onSubmit: async v => {
+      const catVal = String(v.category || '').replace(/[／\\]/g, '/').split('/').map(s => s.trim()).filter(Boolean).join('/');
+      const maxCat = (typeof META !== 'undefined' && META?.categoryLimits?.maxTotal) || 10000;
+      const curCats = typeof cats === 'function' ? cats() : [];
+      const curCatSet = new Set(curCats);
+      if (catVal && !curCatSet.has(catVal)) {
+        const parts = catVal.split('/');
+        let newCount = 0;
+        for (let i = 1; i <= parts.length; i++) {
+          if (!curCatSet.has(parts.slice(0, i).join('/'))) newCount++;
+        }
+        if (newCount > 0 && curCats.length + newCount > Math.max(maxCat, curCats.length)) {
+          toast(`商品分类总数已达上限（最多 ${maxCat} 个，含父级），请先在分类管理中整理已有分类或选择现有分类`, 'error');
+          return;
+        }
+      }
       const payload = { ...v, ...(String(v.baseSku || '').trim() ? {} : { skuMode: 'category_rule' }) };
       const r = await api('POST', '/api/products/variants', payload);
       await reload(); render();
