@@ -11540,7 +11540,7 @@ function restore(ctx) {
       if (inc.bomCols && typeof inc.bomCols === 'object') next.bomCols = inc.bomCols;
       if (inc.scrapMaterialConfig && typeof inc.scrapMaterialConfig === 'object') next.scrapMaterialConfig = inc.scrapMaterialConfig;
       if (inc.specialMaterialConfig && typeof inc.specialMaterialConfig === 'object') next.specialMaterialConfig = inc.specialMaterialConfig;
-      if (inc.inboundParcelConfig && typeof inc.inboundParcelConfig === 'object') next.inboundParcelConfig = { enabled: inc.inboundParcelConfig.enabled === true };
+      if (inc.inboundParcelConfig && typeof inc.inboundParcelConfig === 'object') next.inboundParcelConfig = inboundParcels.normalizeParcelConfig(inc.inboundParcelConfig);
       if (typeof inc.tiandituKey === 'string') next.tiandituKey = str(inc.tiandituKey, 128);
       if(inc.currency){try{next.currency=FX.clean(inc.currency);}catch(e){fail(e.message);}}else delete next.currency;
       next.legacySalesPHP=!!next.currency&&inc.legacySalesPHP===true;
@@ -30264,7 +30264,7 @@ const specialMaterials = require('./special-materials').createSpecialMaterials({
   assertWhAllowed, seesCost, computeMaterialSummary, prepareMaterialData,
 });
 const inboundParcels = require('./inbound-parcels').createInboundParcels({
-  route, tx, get, list, put, del, getMeta, setMeta, uid, fail, audit, str, today,
+  route, tx, get, list, put, del, getMeta, setMeta, uid, fail, audit, str, today, kdnCall, kdnConf,
 });
 ecommerceAnalytics = EA.create({ db, route, tx, fail, uid, str, audit, getMeta, setMeta, settings: () => getMeta('settings', {}) });
 function clientIp(req) {
