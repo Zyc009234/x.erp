@@ -1013,3 +1013,317 @@ test('20. partyPaymentView displays raw value for ambiguous opening balance and 
   assert.ok(!modalHtml.includes('US$300.00'), `must not label ambiguous opening as USD in partyPaymentView: ${modalHtml}`);
   assert.ok(modalHtml.includes('white-space:normal'), 'KPI values must wrap cleanly on narrow screens');
 });
+
+test('21. Ambiguous opening currency NEVER omits repair receivables (CNY repair only, prior-period repair, USD sales + CNY repair)', () => {
+  const helperStart = HTML.indexOf('const ppAllocs =');
+  const helperEnd = HTML.indexOf('// 粮食单据按显式关联档案');
+  const helpers = HTML.slice(helperStart, helperEnd);
+  const repairDueStart = HTML.indexOf('const repairUnpaid =');
+  const repairDueEnd = HTML.indexOf('\nconst partyDue =', repairDueStart);
+  const repairHelpers = HTML.slice(repairDueStart, repairDueEnd);
+  const fns = [
+    extractHtmlFn('statementIdentity'),
+    extractHtmlFn('normPartyName'),
+    extractHtmlFn('statementData'),
+    extractHtmlFn('buildFilteredStatement'),
+    extractHtmlFn('statementHtml'),
+    extractHtmlFn('stExport'),
+  ].join('\n');
+
+  const runScenario = (dbObj, name, from = '2026-01-01', to = '2026-12-31') => {
+    let exportedRows = null;
+    const ctx = vm.createContext({
+      Math, Number, String, Array, Object, Set, Map, JSON,
+      db: dbObj,
+      ui: { stName: name, stFrom: from, stTo: to, stBy: 'sale', stDateBy: 'order', stPayFilter: 'all', stRecFilter: 'all', stFullItems: false },
+      ORD: {
+        sales: { db: 'sales', party: 'customers', partyKey: 'customerId', paidKey: 'received', doc: '销售单', payWord: '收款' },
+        purchase: { db: 'purchases', party: 'suppliers', partyKey: 'supplierId', paidKey: 'paid', doc: '采购单', payWord: '付款' },
+        salesReturn: { db: 'salesReturns', party: 'customers', partyKey: 'customerId', paidKey: 'refunded', doc: '销售退货单', payWord: '退款' },
+        purchaseReturn: { db: 'purchaseReturns', party: 'suppliers', partyKey: 'supplierId', paidKey: 'refunded', doc: '采购退货单', payWord: '退款' },
+      },
+      can: () => true,
+      canMoney: () => true,
+      sum: (arr, fn) => arr.reduce((s, x) => s + (Number(fn(x)) || 0), 0),
+      byId: (arr, id) => (arr || []).find(x => x.id === id) || null,
+      salesCurrency: () => 'USD',
+      currencyFor: (k, o) => (o && o.currency) || 'USD',
+      convertCurrency: (amt, f, t) => {
+        if (f === t) return amt;
+        if (f === 'CNY' && t === 'USD') return +(amt * 0.14).toFixed(2);
+        if (f === 'USD' && t === 'CNY') return +(amt / 0.14).toFixed(2);
+        throw new Error('no rate');
+      },
+      isReturnPosted: () => true,
+      orderTotal: o => (o.items || []).reduce((s, i) => s + i.qty * i.price, 0),
+      unpaidOf: (k, o) => (o.items || []).reduce((s, i) => s + i.qty * i.price, 0) - (o.received || 0),
+      prodOf: () => ({ name: 'P', sku: 'S', spec: '' }),
+      lineQty: i => i.qty,
+      lineUnit: () => 'pcs',
+      snText: () => '',
+      acctName: () => 'Bank',
+      esc: s => String(s ?? ''),
+      badge: s => `[${s}]`,
+      money: (v, cur = 'CNY') => (v < 0 ? '-' : '') + (cur === 'USD' ? 'US$' : cur === 'CNY' ? '¥' : cur + ' ') + Math.abs(v).toFixed(2),
+      statementPayMeta: (k, o) => k === 'repair' ? { state: (+o.paid || 0) >= (+o.totalAmount || 0) ? 'paid' : (+o.paid || 0) > 0 ? 'partial' : 'unpaid', label: (+o.paid || 0) > 0 ? '部分收款' : '未收款', total: +o.totalAmount || 0, paid: +o.paid || 0, unpaid: Math.max(0, (+o.totalAmount || 0) - (+o.paid || 0)), paidDate: '', currency: o.currency || 'CNY' } : null,
+      statementMatchPayFilter: () => true,
+      statementPayCell: pm => pm ? pm.label : '—',
+      statementInvCell: () => '—',
+      grainStatement: () => ({ rows: [] }),
+      exportCSV: (n, h, rows) => { exportedRows = { n, h, rows }; },
+    });
+    vm.runInContext(`${repairHelpers}\n${helpers}\n${fns}\nglobalThis.__b6 = { partyDueByCurrency, repairDueByCurrency, formatMultiCurrencyDue };`, ctx);
+    const due = ctx.__b6.partyDueByCurrency('sales', dbObj.customers[0].id);
+    const dueText = ctx.__b6.formatMultiCurrencyDue(due, { defaultCur: 'USD', html: false });
+    const data = ctx.statementData(name, from, to, 'sale', 'order', 'all');
+    const htmlScreen = ctx.statementHtml(name, from, to, true, false);
+    const htmlPrint = ctx.statementHtml(name, from, to, true, true);
+    ctx.stExport();
+    return { due, dueText, data, htmlScreen, htmlPrint, exp: exportedRows };
+  };
+
+  // A) Ambiguous opening 300 (no openingCurrency, USD FX) + CNY repair 200 (paid 50 -> unpaid 150) + NO sales orders
+  const rA = runScenario({
+    settings: { currency: { sales: 'USD', purchase: 'CNY', rate: 0.14 } },
+    customers: [{ id: 'c-rep', name: '仅维修模糊期初客', openingBalance: 300 }],
+    suppliers: [], sales: [], purchases: [], salesReturns: [], purchaseReturns: [], stockDocs: [], partyPayments: [],
+    repairOrders: [{ id: 'rp1', no: 'WX-1', customerId: 'c-rep', date: '2026-06-10', status: '已完工', deviceName: '打印机', partsTotal: 120, serviceTotal: 80, serviceItems: [{ name: '保养', amount: 80 }], laborFee: 0, otherFee: 0, totalAmount: 200, paid: 50 }],
+    finance: [{ id: 'f1', date: '2026-06-12', category: '维修收款', ref: 'WX-1', amount: 50, account: 'a1' }],
+  }, '仅维修模糊期初客');
+  assert.deepEqual(rA.due.buckets, { CNY: 150 });
+  assert.equal(rA.due.ambiguous.length, 1);
+  assert.equal(rA.due.ambiguous[0].amount, 300);
+  assert.ok(rA.dueText.includes('¥150.00') && rA.dueText.includes('待确认币种期初 300.00'), rA.dueText);
+  assert.equal(rA.data.acc.length, 2, 'must have CNY bucket + 待确认币种 bucket');
+  const cnyAccA = rA.data.acc.find(a => a.currency === 'CNY');
+  const ambAccA = rA.data.acc.find(a => a.currencyUnknown === true);
+  assert.ok(cnyAccA && ambAccA);
+  assert.equal(cnyAccA.open, 0);
+  assert.equal(cnyAccA.close, 150);
+  assert.equal(cnyAccA.ev.length, 2);
+  assert.equal(ambAccA.open, 300);
+  assert.equal(ambAccA.close, 300);
+  assert.ok(rA.htmlScreen.includes('应收账款（CNY）') && rA.htmlScreen.includes('150.00'));
+  assert.ok(rA.htmlScreen.includes('待确认币种') && rA.htmlScreen.includes('300.00'));
+  assert.ok(rA.htmlScreen.includes('维修应收汇总（CNY）') && rA.htmlScreen.includes('¥150.00'));
+  assert.ok(!rA.htmlScreen.includes('US$300.00') && !rA.htmlScreen.includes('¥300.00'), 'must NOT guess currency for ambiguous opening 300');
+  const expTextA = JSON.stringify(rA.exp.rows);
+  assert.ok(expTextA.includes('应收账款（CNY）') && expTextA.includes('应收账款（待确认币种）'));
+  assert.ok(expTextA.includes('维修应收汇总（CNY）') && expTextA.includes('"CNY"'));
+  assert.ok(!expTextA.includes('US$300.00') && !expTextA.includes('USD 300.00'));
+
+  // B) Prior-period repair order before `from` populates CNY open=200/close=200 even when ev is empty
+  const rPrior = runScenario({
+    settings: { currency: { sales: 'USD', purchase: 'CNY', rate: 0.14 } },
+    customers: [{ id: 'c-prior', name: '跨期维修模糊客', openingBalance: 300 }],
+    suppliers: [], sales: [], purchases: [], salesReturns: [], purchaseReturns: [], stockDocs: [], partyPayments: [], finance: [],
+    repairOrders: [{ id: 'rp-old', no: 'WX-OLD', customerId: 'c-prior', date: '2025-11-20', status: '已完工', deviceName: '旧设备', partsTotal: 200, serviceTotal: 0, laborFee: 0, otherFee: 0, totalAmount: 200, paid: 0 }],
+  }, '跨期维修模糊客', '2026-01-01', '2026-12-31');
+  const cnyPrior = rPrior.data.acc.find(a => a.currency === 'CNY');
+  const ambPrior = rPrior.data.acc.find(a => a.currencyUnknown === true);
+  assert.ok(cnyPrior && ambPrior);
+  assert.equal(cnyPrior.open, 200);
+  assert.equal(cnyPrior.ev.length, 0);
+  assert.equal(cnyPrior.close, 200);
+  assert.equal(ambPrior.open, 300);
+  assert.equal(ambPrior.close, 300);
+
+  // C) Ambiguous opening 300 + USD sales order 500 + CNY repair order 200 -> 3 independent buckets
+  const rMix = runScenario({
+    settings: { currency: { sales: 'USD', purchase: 'CNY', rate: 0.14 } },
+    customers: [{ id: 'c-mix3', name: '三桶混合客', openingBalance: 300 }],
+    suppliers: [],
+    sales: [{ id: 'so1', no: 'SO-1', date: '2026-06-01', customerId: 'c-mix3', currency: 'USD', status: '待发货', items: [{ qty: 1, price: 500 }], received: 0 }],
+    purchases: [], salesReturns: [], purchaseReturns: [], stockDocs: [], partyPayments: [], finance: [],
+    repairOrders: [{ id: 'rp-cny', no: 'WX-CNY', customerId: 'c-mix3', date: '2026-06-05', status: '已完工', deviceName: '设备', partsTotal: 200, serviceTotal: 0, laborFee: 0, otherFee: 0, totalAmount: 200, paid: 0 }],
+  }, '三桶混合客');
+  assert.deepEqual(rMix.due.buckets, { USD: 500, CNY: 200 });
+  assert.equal(rMix.due.ambiguous[0].amount, 300);
+  assert.equal(rMix.data.acc.length, 3, 'must keep USD, CNY, and 待确认币种 as 3 separate buckets');
+  assert.equal(rMix.data.acc.find(a => a.currency === 'USD').close, 500);
+  assert.equal(rMix.data.acc.find(a => a.currency === 'CNY').close, 200);
+  assert.equal(rMix.data.acc.find(a => a.currencyUnknown === true).close, 300);
+});
+
+test('22. Multi-currency explicit repair orders stay isolated in repairDueByCurrency, statement, partyPaymentView & CSV export', () => {
+  const helperStart = HTML.indexOf('const ppAllocs =');
+  const helperEnd = HTML.indexOf('// 粮食单据按显式关联档案');
+  const helpers = HTML.slice(helperStart, helperEnd);
+  const repairDueStart = HTML.indexOf('const repairUnpaid =');
+  const repairDueEnd = HTML.indexOf('\nconst partyDue =', repairDueStart);
+  const repairHelpers = HTML.slice(repairDueStart, repairDueEnd);
+  const pvSrc = extractHtmlFn('partyPaymentView');
+  const pagePartiesSrc = extractHtmlFn('pageParty');
+  const stFns = [
+    extractHtmlFn('statementIdentity'),
+    extractHtmlFn('normPartyName'),
+    extractHtmlFn('statementData'),
+    extractHtmlFn('buildFilteredStatement'),
+    extractHtmlFn('statementHtml'),
+    extractHtmlFn('stExport'),
+  ].join('\n');
+
+  let modalHtml = '', mountedCfg = null, exportedRows = null;
+  const dbObj = {
+    settings: { currency: { sales: 'USD', purchase: 'CNY', rate: 0.14 } },
+    customers: [{ id: 'c-mc', name: '多币维修客', contact: 'A', phone: '1', openingBalance: 300 }],
+    suppliers: [], sales: [], purchases: [], salesReturns: [], purchaseReturns: [],
+    stockDocs: [], partyPayments: [], accounts: [],
+    finance: [{ id: 'f-usd-1', date: '2026-07-03', category: '维修收款', ref: 'WX-U', amount: 10, currency: 'USD', account: 'a1' }],
+    repairOrders: [
+      { id: 'r-cny', no: 'WX-C', customerId: 'c-mc', date: '2026-07-01', status: '已完工', currency: 'CNY', deviceName: 'A', partsTotal: 100, serviceTotal: 0, laborFee: 0, otherFee: 0, totalAmount: 100, paid: 0 },
+      { id: 'r-usd', no: 'WX-U', customerId: 'c-mc', date: '2026-07-02', status: '已完工', currency: 'USD', deviceName: 'B', partsTotal: 50, serviceTotal: 0, laborFee: 0, otherFee: 0, totalAmount: 50, paid: 10 },
+    ],
+  };
+  const ctx = vm.createContext({
+    Math, Number, String, Array, Object, Set, Map, JSON,
+    db: dbObj,
+    ui: { stName: '多币维修客', stFrom: '2026-01-01', stTo: '2026-12-31', stBy: 'sale', stDateBy: 'order', stPayFilter: 'all', stRecFilter: 'all' },
+    ORD: {
+      sales: { db: 'sales', party: 'customers', partyKey: 'customerId', paidKey: 'received', doc: '销售单', payWord: '收款' },
+      salesReturn: { db: 'salesReturns', party: 'customers', partyKey: 'customerId', paidKey: 'refunded', doc: '销售退货单', payWord: '退款' },
+    },
+    ENT: { customers: { title: '客户' }, suppliers: { title: '供应商' } },
+    LEVELS: ['普通', 'VIP'],
+    sum: (arr, fn) => arr.reduce((s, x) => s + (Number(fn(x)) || 0), 0),
+    byId: (arr, id) => (arr || []).find(x => x.id === id) || null,
+    partyById: (t, id) => (dbObj[t] || []).find(x => x.id === id) || null,
+    uniq: arr => [...new Set(arr.filter(Boolean))],
+    daysBetween: () => 1,
+    today: () => '2026-12-31',
+    salesCurrency: () => 'USD',
+    currencyFor: (k, o) => (o && o.currency) || 'USD',
+    isReturnPosted: () => true,
+    orderTotal: o => (o.items || []).reduce((s, i) => s + i.qty * i.price, 0),
+    unpaidOf: () => 0,
+    prodOf: () => ({ name: 'P', sku: 'S', spec: '' }),
+    lineQty: i => i.qty,
+    lineUnit: () => 'pcs',
+    snText: () => '',
+    acctName: () => 'Bank',
+    acctOpts: () => [],
+    grainPartyEntries: () => [],
+    grainInCurrency: (k, v) => v,
+    grainPartyDue: () => 0,
+    grainUnlinkedDocs: () => [],
+    grainStatement: () => ({ rows: [] }),
+    statementPayMeta: (k, o) => k === 'repair' ? { state: (+o.paid || 0) > 0 ? 'partial' : 'unpaid', label: (+o.paid || 0) > 0 ? '部分收款' : '未收款', total: +o.totalAmount || 0, paid: +o.paid || 0, unpaid: Math.max(0, (+o.totalAmount || 0) - (+o.paid || 0)), paidDate: '', currency: o.currency || 'CNY' } : null,
+    statementMatchPayFilter: () => true,
+    statementPayCell: pm => pm ? pm.label : '—',
+    statementInvCell: () => '—',
+    activeWp: () => null,
+    can: () => true, canMoney: () => true, canCost: () => true, canManageSuppliers: () => true,
+    currencyMoney: () => v => `US$${(+v || 0).toFixed(2)}`,
+    globalBookMoney: (v, cur) => (cur === 'USD' ? 'US$' : '¥') + (+v || 0).toFixed(2),
+    money: (v, cur = 'CNY') => (cur === 'USD' ? 'US$' : cur === 'CNY' ? '¥' : cur + ' ') + (+v || 0).toFixed(2),
+    badge: s => s, tbtn: s => s, esc: s => String(s ?? ''), pageHead: () => '', kpi: () => '', toolbar: () => '', ic: () => '', modalHead: t => t, emptySvg: '',
+    openModal: h => { modalHtml = h; },
+    $: () => ({ innerHTML: '', value: '', textContent: '', style: {}, onchange: null, onclick: null, checked: false }),
+    document: { querySelectorAll: () => [] },
+    mountList: (k, cfg) => { mountedCfg = cfg; },
+    exportCSV: (n, h, rows) => { exportedRows = { n, h, rows }; },
+  });
+  vm.runInContext(`${repairHelpers}\n${helpers}\n${pvSrc}\n${pagePartiesSrc}\n${stFns}\nglobalThis.__b6 = { partyDueByCurrency, repairDueByCurrency, formatMultiCurrencyDue };`, ctx);
+  const rDue = ctx.__b6.repairDueByCurrency('c-mc');
+  assert.deepEqual(rDue.buckets, { CNY: 100, USD: 40 });
+  assert.equal(rDue.isMultiCurrency, true);
+  const pDue = ctx.__b6.partyDueByCurrency('sales', 'c-mc');
+  assert.deepEqual(pDue.buckets, { USD: 40, CNY: 100 });
+  assert.equal(pDue.ambiguous[0].amount, 300);
+
+  // partyPaymentView shows 其中维修待结 with both CNY & USD
+  ctx.partyPaymentView('customers', 'c-mc');
+  assert.ok(modalHtml.includes('其中维修待结') && modalHtml.includes('¥100.00') && modalHtml.includes('US$40.00'), modalHtml);
+  assert.ok(!modalHtml.includes('US$300.00'), 'must not guess USD for ambiguous opening balance');
+
+  // pageParty column & CSV export
+  ctx.pageParty('customers');
+  const dueCol = mountedCfg.columns.find(c => c.t === '应收').r(dbObj.customers[0]);
+  assert.ok(dueCol.includes('含维修 ¥100.00 / US$40.00'), dueCol);
+  const colMap = new Map(mountedCfg.exp.cols);
+  assert.equal(colMap.get('应收(CNY)')(dbObj.customers[0]), '100.00');
+  assert.equal(colMap.get('应收(USD)')(dbObj.customers[0]), '40.00');
+  assert.equal(colMap.get('待确认币种期初')(dbObj.customers[0]), '300.00');
+
+  // statementData, statementHtml & stExport
+  const st = ctx.statementData('多币维修客', '2026-01-01', '2026-12-31', 'sale', 'order', 'all');
+  assert.equal(st.acc.length, 3);
+  assert.equal(st.acc.find(a => a.currency === 'CNY').close, 100);
+  assert.equal(st.acc.find(a => a.currency === 'USD').close, 40);
+  assert.equal(st.acc.find(a => a.currencyUnknown === true).close, 300);
+  const hOut = ctx.statementHtml('多币维修客', '2026-01-01', '2026-12-31', true, false);
+  assert.ok(hOut.includes('维修应收汇总（CNY）') && hOut.includes('维修应收汇总（USD）'), hOut);
+  ctx.stExport();
+  const expText = JSON.stringify(exportedRows.rows);
+  assert.ok(expText.includes('维修应收汇总（CNY）') && expText.includes('维修应收汇总（USD）'), expText);
+});
+
+test('23. HTTP/SQLite E2E: legacy ambiguous opening balance + POST /api/repairs + partial pay preserves history & isolates repair AR', async t => {
+  const h = await startServer(t);
+  await h.ok('PUT', '/api/settings', { modules: ['inventory', 'products', 'sales', 'purchase', 'parties', 'finance', 'repairs'] }, h.token);
+  // Restore a true legacy customer without openingCurrency while FX USD is enabled -> opening becomes ambiguous
+  const bak = await h.ok('GET', '/api/backup', undefined, h.token);
+  const custId = 'legacy-repair-cust-001';
+  bak.data.customers.push({ id: custId, name: '升级维修客', contact: 'L', phone: '13800000199', openingBalance: 300, createdAt: todayStr() });
+  await h.ok('POST', '/api/restore', bak, h.token);
+  await h.ok('PUT', '/api/settings', { currency: { purchase: 'CNY', sales: 'USD', rate: 0.14 } }, h.token);
+
+  const rep = await h.ok('POST', '/api/repairs', {
+    customerId: custId, deviceName: '激光机', faultDesc: '无法开机',
+    parts: [], serviceItems: [{ name: '检测费', amount: 120 }], laborFee: 80, otherFee: 0,
+  }, h.token);
+  const accts = (await h.data()).accounts;
+  await h.ok('POST', `/api/repairs/${rep.id}/pay`, { amount: 50, account: accts[0].id, date: '2026-12-15' }, h.token);
+
+  const fullRes = await h.ok('GET', '/api/data', undefined, h.token);
+  const data = { ...fullRes.data, settings: fullRes.settings };
+  const freshCust = data.customers.find(c => c.id === custId);
+  const freshRep = data.repairOrders.find(r => r.id === rep.id);
+  assert.equal(freshCust.openingBalance, 300);
+  assert.ok(!freshCust.openingCurrency, 'historical openingCurrency must stay unset (not guessed)');
+  assert.equal(freshRep.totalAmount, 200);
+  assert.equal(freshRep.paid, 50);
+
+  // Feed live DB snapshot into real frontend VM helpers
+  const helperStart = HTML.indexOf('const ppAllocs =');
+  const helperEnd = HTML.indexOf('// 粮食单据按显式关联档案');
+  const repairDueStart = HTML.indexOf('const repairUnpaid =');
+  const repairDueEnd = HTML.indexOf('\nconst partyDue =', repairDueStart);
+  const ctx = vm.createContext({
+    Math, Number, String, Array, Object, Set, Map, JSON,
+    db: data,
+    ORD: {
+      sales: { db: 'sales', party: 'customers', partyKey: 'customerId', paidKey: 'received', doc: '销售单', payWord: '收款' },
+      salesReturn: { db: 'salesReturns', party: 'customers', partyKey: 'customerId', paidKey: 'refunded', doc: '销售退货单', payWord: '退款' },
+    },
+    sum: (arr, fn) => arr.reduce((s, x) => s + (Number(fn(x)) || 0), 0),
+    byId: (arr, id) => (arr || []).find(x => x.id === id) || null,
+    salesCurrency: () => 'USD',
+    currencyFor: (k, o) => (o && o.currency) || 'USD',
+    isReturnPosted: () => true,
+    unpaidOf: () => 0,
+    grainPartyDue: () => 0,
+    can: () => true,
+    acctName: () => 'Bank',
+    esc: s => String(s ?? ''),
+    money: (v, cur = 'CNY') => (cur === 'USD' ? 'US$' : '¥') + (+v || 0).toFixed(2),
+    statementIdentity: () => freshCust,
+    normPartyName: o => o.party || '',
+    prodOf: () => ({ name: '', sku: '', spec: '' }),
+    lineQty: i => i.qty,
+    lineUnit: () => '',
+    orderTotal: () => 0,
+    statementPayMeta: () => null,
+    statementMatchPayFilter: () => true,
+  });
+  vm.runInContext(`${HTML.slice(repairDueStart, repairDueEnd)}\n${HTML.slice(helperStart, helperEnd)}\n${extractHtmlFn('statementData')}\nglobalThis.__b6 = { partyDueByCurrency, repairDueByCurrency };`, ctx);
+  const due = ctx.__b6.partyDueByCurrency('sales', custId);
+  assert.deepEqual(due.buckets, { CNY: 150 });
+  assert.equal(due.ambiguous.length, 1);
+  assert.equal(due.ambiguous[0].amount, 300);
+  const st = ctx.statementData(freshCust.name, '2026-01-01', '2026-12-31', 'sale', 'order', 'all');
+  assert.equal(st.acc.length, 2);
+  assert.equal(st.acc.find(a => a.currency === 'CNY').close, 150);
+  assert.equal(st.acc.find(a => a.currencyUnknown === true).close, 300);
+});
+

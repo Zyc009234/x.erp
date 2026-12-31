@@ -21168,5 +21168,11 @@
   "待确认币种期初结余": "Saldo inicial en moneda por confirmar",
   "按原值待确认列示": "mostrado como valor bruto pendiente de confirmar",
   "未按账套默认币种归类或折算": "no clasificado ni convertido a la moneda predeterminada del libro",
-  "待确认币种期初": "Saldo inicial en moneda por confirmar"
+  "待确认币种期初": "Saldo inicial en moneda por confirmar",
+  "其中维修待结": "Incl. reparación pend.",
+  "维修应收汇总": "Resumen CxC reparación",
+  "含待确认币种期初": "incl. saldo inicial sin moneda confirmada",
+  "原币 ": "moneda original ",
+  " 折算": " convertido",
+  "按原币分列 · 含待确认币种期初": "Por moneda original · incl. inicial sin moneda"
 }

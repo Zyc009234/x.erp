@@ -21168,5 +21168,11 @@
   "待确认币种期初结余": "Unconfirmed-currency opening balance total",
   "按原值待确认列示": "listed as raw value pending confirmation",
   "未按账套默认币种归类或折算": "not classified or converted into the ledger default currency",
-  "待确认币种期初": "Unconfirmed-currency opening"
+  "待确认币种期初": "Unconfirmed-currency opening",
+  "其中维修待结": "Incl. Repair Due",
+  "维修应收汇总": "Repair AR Summary",
+  "含待确认币种期初": "incl. unconfirmed-currency opening",
+  "原币 ": "original currency ",
+  " 折算": " converted",
+  "按原币分列 · 含待确认币种期初": "By original currency · incl. unconfirmed-currency opening"
 }

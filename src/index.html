@@ -2681,6 +2681,18 @@ const unappliedPartyByCurrency = (kind, pid) => {
   const entries = Object.entries(buckets).filter(([, v]) => Math.abs(v) >= 0.005).sort(([a], [b]) => (a === defCur ? -1 : b === defCur ? 1 : a.localeCompare(b)));
   return { buckets: Object.fromEntries(entries), entries, currencies: entries.map(([c]) => c), isMultiCurrency: entries.length > 1, ambiguous: [] };
 };
+const repairDueByCurrency = pid => {
+  const buckets = {};
+  for (const r of (db.repairOrders || [])) {
+    if (!r || r.status === '已作废' || (pid && r.customerId !== pid)) continue;
+    const u = typeof repairUnpaid === 'function' ? repairUnpaid(r) : Math.max(0, +((+r.totalAmount || 0) - (+r.paid || 0)).toFixed(2));
+    if (Math.abs(u) < 0.005) continue;
+    const c = String(r.currency || '').trim().toUpperCase() || 'CNY';
+    buckets[c] = +((buckets[c] || 0) + u).toFixed(2);
+  }
+  const entries = Object.entries(buckets).filter(([, v]) => Math.abs(v) >= 0.005).sort(([a], [b]) => (a === 'CNY' ? -1 : b === 'CNY' ? 1 : a.localeCompare(b)));
+  return { buckets: Object.fromEntries(entries), entries, currencies: entries.map(([c]) => c), isMultiCurrency: entries.length > 1, ambiguous: [] };
+};
 const partyDueByCurrency = (kind, pid) => {
   const C = ORD[kind], R = ORD[kind + 'Return'];
   const defCur = kind === 'sales' ? salesCurrency() : 'CNY';
@@ -2721,9 +2733,14 @@ const partyDueByCurrency = (kind, pid) => {
     const gd = grainPartyDue(kind, pid);
     if (Math.abs(gd) >= 0.005) add('CNY', gd);
   }
-  if (kind === 'sales' && typeof repairPartyDue === 'function') {
-    const rd = repairPartyDue(pid);
-    if (Math.abs(rd) >= 0.005) add('CNY', rd);
+  if (kind === 'sales') {
+    const repRes = repairDueByCurrency(pid);
+    if (repRes.entries.length) {
+      for (const [rc, rv] of repRes.entries) add(rc, rv);
+    } else if (typeof repairPartyDue === 'function') {
+      const rd = repairPartyDue(pid);
+      if (Math.abs(rd) >= 0.005) add('CNY', rd);
+    }
   }
   const entries = Object.entries(buckets).filter(([, v]) => Math.abs(v) >= 0.005).sort(([a], [b]) => (a === defCur ? -1 : b === defCur ? 1 : a.localeCompare(b)));
   return { buckets: Object.fromEntries(entries), entries, currencies: entries.map(([c]) => c), isMultiCurrency: entries.length > 1, ambiguous };
@@ -4205,7 +4222,10 @@ function pageDashboard() {
     } else if (ck === 'receivable' && canRecvCard) {
       const recvRes = (typeof partyDueByCurrency === 'function' && (can('parties') || can('finance'))) ? partyDueByCurrency('sales') : null;
       const recvText = recvRes ? formatMultiCurrencyDue(recvRes, { compact: true, defaultCur: salesCurrency() }) : moneyK(recv, salesCurrency());
-      const recvSub = recvRes && recvRes.isMultiCurrency ? '按原币分列' : `${S.filter(o => unpaidOf('sales', o) > 0).length} 笔未结清`;
+      const unpaidRepCnt = (db.repairOrders || []).filter(r => typeof repairUnpaid === 'function' ? repairUnpaid(r) > 0.001 : (r.status !== '已作废' && (+r.totalAmount || 0) - (+r.paid || 0) > 0.001)).length;
+      const unpaidSalesCnt = S.filter(o => unpaidOf('sales', o) > 0).length + unpaidRepCnt;
+      const hasAmbRecv = !!(recvRes && recvRes.ambiguous && recvRes.ambiguous.length);
+      const recvSub = recvRes && recvRes.isMultiCurrency ? (hasAmbRecv ? '按原币分列 · 含待确认币种期初' : '按原币分列') : `${unpaidSalesCnt} 笔未结清${hasAmbRecv ? ' · 含待确认币种期初' : ''}`;
       kpiCards.push(kpi('应收账款', showMoney ? recvText : DASH_MASK, 'wallet', 'orange', showMoney ? `<div class="trend"><span>${recvSub}</span></div>` : '<div class="trend"><span>金额已隐藏</span></div>'));
     } else if (ck === 'stock_value' && canInvCard) {
       kpiCards.push(co
@@ -4539,7 +4559,10 @@ function renderCommandCenterDashboard(env) {
     } else if (ck === 'receivable' && canRecvCard) {
       const recvRes = (typeof partyDueByCurrency === 'function' && (can('parties') || can('finance'))) ? partyDueByCurrency('sales') : null;
       const recvText = recvRes ? formatMultiCurrencyDue(recvRes, { compact: true, defaultCur: salesCurrency() }) : moneyK(recv, salesCurrency());
-      const recvSub = recvRes && recvRes.isMultiCurrency ? '按原币分列' : `${S.filter(o => unpaidOf('sales', o) > 0).length} 笔未结清`;
+      const unpaidRepCnt = (db.repairOrders || []).filter(r => typeof repairUnpaid === 'function' ? repairUnpaid(r) > 0.001 : (r.status !== '已作废' && (+r.totalAmount || 0) - (+r.paid || 0) > 0.001)).length;
+      const unpaidSalesCnt = S.filter(o => unpaidOf('sales', o) > 0).length + unpaidRepCnt;
+      const hasAmbRecv = !!(recvRes && recvRes.ambiguous && recvRes.ambiguous.length);
+      const recvSub = recvRes && recvRes.isMultiCurrency ? (hasAmbRecv ? '按原币分列 · 含待确认币种期初' : '按原币分列') : `${unpaidSalesCnt} 笔未结清${hasAmbRecv ? ' · 含待确认币种期初' : ''}`;
       kpis.push(ccKpi('应收账款', showMoney ? recvText : DASH_MASK, showMoney ? recvSub : '金额已隐藏保护', 'wallet', 'k-orange'));
     } else if (ck === 'stock_value' && canInvCard) {
       kpis.push(co
@@ -11170,10 +11193,22 @@ function statementData(name, from, to, priceBy, dateBy = 'order', payFilter = 'a
     refundsAll.forEach(f => curSet.add(recCur(f, retCurByNo)));
     ppsAll.forEach(p => curSet.add(p.currency || defaultCur));
     if (!openAmbiguous && (!curSet.size || partyOpenBal !== 0)) curSet.add(openCur);
+    const repairsAllFull = kind === 'sales' ? (db.repairOrders || []).filter(r => r.customerId === party.id && r.status !== '已作废') : [];
+    const repairCurOf = r => String(r?.currency || '').trim().toUpperCase() || 'CNY';
+    if (repairsAllFull.length) {
+      const probeCur = curSet.size ? (curSet.has(defaultCur) ? defaultCur : [...curSet].sort((a, b) => (a === defaultCur ? -1 : b === defaultCur ? 1 : a.localeCompare(b)))[0]) : '';
+      for (const r of repairsAllFull) {
+        const rc = repairCurOf(r);
+        if (curSet.has(rc)) continue;
+        let canConvertToProbe = false;
+        if (probeCur && !openAmbiguous && !String(r?.currency || '').trim() && typeof convertCurrency === 'function') {
+          try { convertCurrency(1, rc, probeCur); canConvertToProbe = true; } catch { canConvertToProbe = false; }
+        }
+        if (!canConvertToProbe) curSet.add(rc);
+      }
+    }
     const buckets = [...curSet].sort((a, b) => (a === defaultCur ? -1 : b === defaultCur ? 1 : a.localeCompare(b)));
     const primaryCur = buckets.length ? (buckets.includes(defaultCur) ? defaultCur : buckets[0]) : defaultCur;
-    const repairsAllFull = kind === 'sales' ? (db.repairOrders || []).filter(r => r.customerId === party.id && r.status !== '已作废') : [];
-    const repairCurBucket = buckets.includes('CNY') ? 'CNY' : primaryCur;
     const dualRoleNote = dualRoleCompat ? '该应付台账兼容历史单档案客户 ID，应付期初按 0 计（不借用客户应收期初）' : '';
     for (const accCur of buckets) {
       const ordersAll = ordersAllRaw.filter(o => (o.currency || defaultCur) === accCur);
@@ -11185,25 +11220,31 @@ function statementData(name, from, to, priceBy, dateBy = 'order', payFilter = 'a
       const rets = datedOrders(retsAll, rDir);
       const refunds = refundsAll.filter(f => recCur(f, retCurByNo) === accCur);
       const canConv = (amt, from, to) => { if (from === to) return +amt || 0; try { return +convertCurrency(+amt || 0, from, to).toFixed(2); } catch { return 0; } };
-      const toAccCur = amt => canConv(amt, 'CNY', accCur);
-      const includeRepairs = kind === 'sales' && accCur === repairCurBucket;
-      const repairsAll = includeRepairs ? repairsAllFull : [];
+      const toAccCur = (amt, fromCur = 'CNY') => canConv(amt, fromCur || 'CNY', accCur);
+      const repairsAll = kind === 'sales' ? repairsAllFull.filter(r => {
+        const rc = repairCurOf(r);
+        return buckets.includes(rc) ? accCur === rc : accCur === primaryCur;
+      }) : [];
       const repairNos = new Set(repairsAll.map(r => r.no));
-      const repairPays = includeRepairs ? (db.finance || []).filter(f => repairNos.has(f.ref) && f.category === '维修收款') : [];
-      const repairRefunds = includeRepairs ? (db.finance || []).filter(f => repairNos.has(f.ref) && f.category === '维修退款') : [];
+      const repairByNo = new Map(repairsAll.map(r => [r.no, r]));
+      const repairPayCur = f => { const rr = repairByNo.get(f.ref); return String(f.currency || '').trim().toUpperCase() || (rr ? repairCurOf(rr) : 'CNY'); };
+      const repairPays = repairsAll.length ? (db.finance || []).filter(f => repairNos.has(f.ref) && f.category === '维修收款') : [];
+      const repairRefunds = repairsAll.length ? (db.finance || []).filter(f => repairNos.has(f.ref) && f.category === '维修退款') : [];
       const openBal = (!openAmbiguous && accCur === openCur) ? partyOpenBal : 0;
       const openAppliedAcc = (!openAmbiguous && accCur === openCur) ? partyOpenApplied : 0;
       const openRemAcc = (!openAmbiguous && accCur === openCur) ? partyOpenRem : 0;
       const unappliedAcc = +sum(pps, typeof ppRemaining === 'function' ? ppRemaining : (p => Math.max(0, (+p.amount || 0) - sum((typeof ppAllocs === 'function' ? ppAllocs(p) : []), a => +a.amount || 0)))).toFixed(2);
-      const open = openBal + sum(orders.filter(o => o._d < from), o=>o._amount) + sum(repairsAll.filter(r => r.date < from), r => toAccCur(r.totalAmount)) - sum(pays.filter(f => f.date < from), f => f.amount) - sum(repairPays.filter(f => f.date < from), f => toAccCur(f.amount)) + sum(repairRefunds.filter(f => f.date < from), f => toAccCur(f.amount)) - sum(pps.filter(p => p.date < from), p => +p.amount || 0) - sum(rets.filter(o => o._d < from), o=>o._amount) + sum(refunds.filter(f => f.date < from), f => f.amount);
+      const open = openBal + sum(orders.filter(o => o._d < from), o=>o._amount) + sum(repairsAll.filter(r => r.date < from), r => toAccCur(r.totalAmount, repairCurOf(r))) - sum(pays.filter(f => f.date < from), f => f.amount) - sum(repairPays.filter(f => f.date < from), f => toAccCur(f.amount, repairPayCur(f))) + sum(repairRefunds.filter(f => f.date < from), f => toAccCur(f.amount, repairPayCur(f))) - sum(pps.filter(p => p.date < from), p => +p.amount || 0) - sum(rets.filter(o => o._d < from), o=>o._amount) + sum(refunds.filter(f => f.date < from), f => f.amount);
       const inP = x => (x._d || x.date) >= from && (x._d || x.date) <= to;
       const repairFeeDesc = r => {
+        const rc = repairCurOf(r);
         const ps = [];
         if (+r.partsTotal > 0) ps.push('配件 ' + (+r.partsTotal).toFixed(2));
         if (+r.serviceTotal > 0) ps.push('服务/维修 ' + (+r.serviceTotal).toFixed(2));
         if (+r.laborFee > 0) ps.push('工时 ' + (+r.laborFee).toFixed(2));
         if (+r.otherFee > 0) ps.push('其他 ' + (+r.otherFee).toFixed(2));
-        return '维修工单' + (r.deviceName ? ' · ' + r.deviceName : '') + (ps.length ? '（' + ps.join(' + ') + (accCur !== 'CNY' ? '，原币 CNY 折算' : '') + '）' : (accCur !== 'CNY' ? '（原币 CNY 折算）' : ''));
+        const convTag = accCur !== rc ? `，原币 ${rc} 折算` : '';
+        return '维修工单' + (r.deviceName ? ' · ' + r.deviceName : '') + (ps.length ? '（' + ps.join(' + ') + convTag + '）' : (convTag ? `（原币 ${rc} 折算）` : ''));
       };
       const repairStockDate = r => {
         const ds = (db.stockDocs || []).filter(d => d.status === '正常' && d.srcOrderKind === 'repair' && d.srcOrderId === r.id).map(d => String(d.date || '').slice(0, 10)).filter(Boolean);
@@ -11211,7 +11252,6 @@ function statementData(name, from, to, priceBy, dateBy = 'order', payFilter = 'a
       };
       const orderByNo = new Map(ordersAll.map(o => [o.no, o]));
       const retByNo = new Map([...retsAll, ...pendingRets].map(o => [o.no, o]));
-      const repairByNo = new Map(repairsAll.map(r => [r.no, r]));
       const ppEvRows = pps.filter(inP).flatMap(p => {
         const allocs = ppAllocs(p);
         const baseText = (kind === 'sales' ? '往来收款' : '往来付款') + '（' + acctName({ account: p.account }) + '）' + (p.note ? ' ' + p.note : '');
@@ -11234,10 +11274,10 @@ function statementData(name, from, to, priceBy, dateBy = 'order', payFilter = 'a
         return [{ date: p.date, orderDate: String(p.date || '').slice(0, 10), stockDate: '', orderKind: '', orderId: '', isOrderRow: false, no: '往来款', refNo: '', text: baseText, add: 0, sub: +p.amount || 0, _ord: 3, payMeta: null, invMeta: null }];
       });
       const evAll = [...orders.filter(inP).map(o => ({date:o._d, orderDate:o._orderDate || String(o.date || '').slice(0, 10), stockDate:o._stockDate || '', orderKind:kind, orderId:o.id, isOrderRow:true, no:o.no, refNo:o._refNo || '', text:C.doc, add:o._amount, sub:0, _ord:0, payMeta:_payMeta(kind, o), invMeta:_invMeta(kind, o)})),
-        ...repairsAll.filter(inP).map(r => ({date:r.date, orderDate:String(r.date || '').slice(0, 10), stockDate:repairStockDate(r), orderKind:'repair', orderId:r.id, isOrderRow:true, no:r.no, refNo:r.stockDocNo || '', text:repairFeeDesc(r), add:toAccCur(r.totalAmount), sub:0, _ord:0, payMeta:_payMeta('repair', r), invMeta:null})),
+        ...repairsAll.filter(inP).map(r => ({date:r.date, orderDate:String(r.date || '').slice(0, 10), stockDate:repairStockDate(r), orderKind:'repair', orderId:r.id, isOrderRow:true, no:r.no, refNo:r.stockDocNo || '', text:repairFeeDesc(r), add:toAccCur(r.totalAmount, repairCurOf(r)), sub:0, _ord:0, payMeta:_payMeta('repair', r), invMeta:null})),
         ...pays.filter(inP).map(f => { const refOrd = orderByNo.get(f.ref); return {date:f.date, orderDate:String(f.date || '').slice(0, 10), stockDate:'', orderKind:refOrd ? kind : '', orderId:refOrd ? refOrd.id : '', isOrderRow:false, no:f.ref, refNo:'', text:C.payWord + '（' + acctName(f) + '）', add:0, sub:f.amount, _ord:2, payMeta:null, invMeta:null}; }),
-        ...repairPays.filter(inP).map(f => { const refRep = repairByNo.get(f.ref); return {date:f.date, orderDate:String(f.date || '').slice(0, 10), stockDate:'', orderKind:refRep ? 'repair' : '', orderId:refRep ? refRep.id : '', isOrderRow:false, no:f.ref, refNo:'', text:'维修收款（' + acctName(f) + (accCur !== 'CNY' ? '，原币 CNY 折算' : '') + '）', add:0, sub:toAccCur(f.amount), _ord:2, payMeta:null, invMeta:null}; }),
-        ...repairRefunds.filter(inP).map(f => { const refRep = repairByNo.get(f.ref); return {date:f.date, orderDate:String(f.date || '').slice(0, 10), stockDate:'', orderKind:refRep ? 'repair' : '', orderId:refRep ? refRep.id : '', isOrderRow:false, no:f.ref, refNo:'', text:'维修退款（' + acctName(f) + (accCur !== 'CNY' ? '，原币 CNY 折算' : '') + '）', add:toAccCur(f.amount), sub:0, _ord:4, payMeta:null, invMeta:null}; }),
+        ...repairPays.filter(inP).map(f => { const refRep = repairByNo.get(f.ref); const fc = repairPayCur(f); return {date:f.date, orderDate:String(f.date || '').slice(0, 10), stockDate:'', orderKind:refRep ? 'repair' : '', orderId:refRep ? refRep.id : '', isOrderRow:false, no:f.ref, refNo:'', text:'维修收款（' + acctName(f) + (accCur !== fc ? `，原币 ${fc} 折算` : '') + '）', add:0, sub:toAccCur(f.amount, fc), _ord:2, payMeta:null, invMeta:null}; }),
+        ...repairRefunds.filter(inP).map(f => { const refRep = repairByNo.get(f.ref); const fc = repairPayCur(f); return {date:f.date, orderDate:String(f.date || '').slice(0, 10), stockDate:'', orderKind:refRep ? 'repair' : '', orderId:refRep ? refRep.id : '', isOrderRow:false, no:f.ref, refNo:'', text:'维修退款（' + acctName(f) + (accCur !== fc ? `，原币 ${fc} 折算` : '') + '）', add:toAccCur(f.amount, fc), sub:0, _ord:4, payMeta:null, invMeta:null}; }),
         ...ppEvRows,
         ...rets.filter(inP).map(o => ({date:o._d, orderDate:o._orderDate || String(o.date || '').slice(0, 10), stockDate:o._stockDate || '', orderKind:kind + 'Return', orderId:o.id, isOrderRow:true, no:o.no, refNo:o._refNo || '', text:R.doc, add:0, sub:o._amount, _ord:1, payMeta:null, invMeta:_invMeta(kind + 'Return', o)})),
         ...refunds.filter(inP).map(f => { const refRet = retByNo.get(f.ref); return {date:f.date, orderDate:String(f.date || '').slice(0, 10), stockDate:'', orderKind:refRet ? (kind + 'Return') : '', orderId:refRet ? refRet.id : '', isOrderRow:false, no:f.ref, refNo:'', text:(pendingRetNos.has(f.ref) ? '预退款（退货未过账 · ' : '退款（') + acctName(f) + '）', add:f.amount, sub:0, _ord:4, payMeta:null, invMeta:null}; })].sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || (a._ord - b._ord) || String(a.no || '').localeCompare(String(b.no || '')) || String(a.refNo || '').localeCompare(String(b.refNo || '')));
@@ -11480,16 +11520,28 @@ function statementHtml(name, from, to, mo, print) {
       if (!ord || !Array.isArray(ord.items) || !ord.items.length) return e.text;
       return `${e.text}（${ord.items.map(it => `${prodOf(it.productId).name || ''} ${lineQty(it)}${lineUnit(it, prodOf(it.productId))}`).join('、')}）`;
     };
-    return `<h4 style="margin:18px 0 6px">${a.title}（${a.currencyUnknown ? '待确认币种 · 历史期初原值' : a.currency}${filterTag}${recFilter === 'reconciled' ? ' · 仅已对账' : recFilter === 'unreconciled' ? ' · 仅未对账' : ''}）</h4>${a.dualRoleNote ? `<p class="sub-t" style="margin:2px 0 6px;color:var(--orange)">${esc(a.dualRoleNote)}</p>` : ''}${a.openCurAmbiguous ? `<p class="sub-t" style="margin:2px 0 6px;color:#b45309">历史期初余额（原值 ${(+a.openBal || 0).toFixed(2)}）未明确币种，未按当前账套默认币种归类或折算，请先在档案中核对并保存「期初币种」。</p>` : ''}${(!a.currencyUnknown && (a.openBal || a.openApplied || a.unapplied)) ? `<p class="sub-t" style="margin:2px 0 6px">口径说明：期初原值 <b>${(+a.openBal || 0).toFixed(2)}</b>${a.openBal < 0 ? `（历史期初${a.kind === 'sales' ? '预收' : '预付'}）` : ` · 已核销期初 <b>${(+a.openApplied || 0).toFixed(2)}</b> · 期初待结 <b>${(+a.openRem || 0).toFixed(2)}</b>`} · 未核销普通${a.kind === 'sales' ? '预收' : '预付'} <b>${(+a.unapplied || 0).toFixed(2)}</b>（下表余额按原期初减实际收付款计算，不重复扣减核销额）</p>` : ''}${a.unlinkedCount > 0 ? `<p class="sub-t" style="margin:2px 0 6px">另有 ${a.unlinkedCount} 笔未关联来源单据的收付款，请在「全部」视图核对。</p>` : ''}<table class="${cls}"><thead><tr><th>${ordDateLbl}</th><th>${stkDateLbl}</th><th>单号</th><th>关联单号</th><th>摘要</th><th class="num r">增加</th><th class="num r">减少</th><th class="num r">${a.currencyUnknown ? '待确认原值' : '账面余额'}</th><th>收款状态</th><th>开票状态</th></tr></thead><tbody>
+    return `<h4 style="margin:18px 0 6px">${a.title}（${a.currencyUnknown ? '待确认币种 · 历史期初原值' : a.currency}${filterTag}${recFilter === 'reconciled' ? ' · 仅已对账' : recFilter === 'unreconciled' ? ' · 仅未对账' : ''}）</h4>${a.dualRoleNote ? `<p class="sub-t" style="margin:2px 0 6px;color:var(--orange)">${esc(a.dualRoleNote)}</p>` : ''}${a.openCurAmbiguous ? `<p class="sub-t" style="margin:2px 0 6px;color:#b45309">历史期初余额（原值 ${(+a.openBal || 0).toFixed(2)}）未明确币种，未按当前账套默认币种归类或折算，请先在档案中核对并保存「期初币种」。</p>` : ''}${(!a.currencyUnknown && (a.openBal || a.openApplied || a.unapplied)) ? `<p class="sub-t" style="margin:2px 0 6px">口径说明：期初原值 <b>${(+a.openBal || 0).toFixed(2)}</b>${a.openBal < 0 ? `（历史期初${a.kind === 'sales' ? '预收' : '预付'}）` : ` · 已核销期初 <b>${(+a.openApplied || 0).toFixed(2)}</b> · 期初待结 <b>${(+a.openRem || 0).toFixed(2)}</b>`} · 未核销普通${a.kind === 'sales' ? '预收' : '预付'} <b>${(+a.unapplied || 0).toFixed(2)}</b>（下表余额按原期初减实际收付款计算，不重复扣减核销额）</p>` : ''}${a.unlinkedCount > 0 ? `<p class="sub-t" style="margin:2px 0 6px">另有 ${a.unlinkedCount} 笔未关联来源单据的收付款，请在「全部」视图核对。</p>` : ''}${print ? '' : '<div class="table-wrap">'}<table class="${cls}"><thead><tr><th>${ordDateLbl}</th><th>${stkDateLbl}</th><th>单号</th><th>关联单号</th><th>摘要</th><th class="num r">增加</th><th class="num r">减少</th><th class="num r">${a.currencyUnknown ? '待确认原值' : '账面余额'}</th><th>收款状态</th><th>开票状态</th></tr></thead><tbody>
     <tr><td colspan="7"><b>${a.currencyUnknown ? '历史期初余额（币种待确认，原值未归类）' : (showFiltered ? '账面期初余额（全量）' : '期初余额')}</b></td><td class="num r"><b>${a.open.toFixed(2)}</b></td><td>${a.currencyUnknown ? '待确认币种' : ''}</td><td></td></tr>
     ${evShown.map(e => { const rOrd = _recOrder(e.orderKind, e.orderId); return `<tr><td>${esc(e.orderDate || e.date)}</td><td>${esc(e.stockDate || '—')}</td><td>${esc(e.no)}${_recBadge(rOrd, print)}</td><td>${esc(e.refNo || '—')}</td><td>${esc(_evItemText(e))}</td><td class="num r">${e.add ? e.add.toFixed(2) : ''}</td><td class="num r">${e.sub ? e.sub.toFixed(2) : ''}</td><td class="num r">${e.bal.toFixed(2)}</td><td>${_payCell(e.payMeta, print, e.payMeta?.currency || a.currency)}</td><td>${_invCell(e.invMeta, print)}</td></tr>`; }).join('')}
     ${showFiltered ? `<tr><td colspan="5"><b>筛选明细汇总（不含已隐藏流水）</b></td><td class="num r"><b>${fAdd.toFixed(2)}</b></td><td class="num r"></td><td class="num r"><b>未结 ${a.filteredUnpaid.toFixed(2)}</b></td><td>已结 ${a.filteredPaid.toFixed(2)}</td><td></td></tr>` : ''}
-    <tr><td colspan="7"><b>${a.currencyUnknown ? '待确认币种期初结余（原值未归类）' : (showFiltered ? '账面期末余额（全量）' : '期末余额')}</b></td><td class="num r"><b>${a.close.toFixed(2)}</b></td><td>${a.currencyUnknown ? '待确认币种' : ''}</td><td></td></tr></tbody></table>${(a.pendingReturns && a.pendingReturns.length) ? `<p class="sub-t" style="margin:6px 0 4px"><b>预计/在途退货（未过账，尚未冲减上述账面余额）：</b>合计 ${money(a.pendingReturnTotal || 0, a.currency)}（${a.pendingReturns.map(r => `${esc(r.no)} ${money(r.amount, a.currency)}${r.preRefunded ? ' · 预退款 ' + money(r.refunded, a.currency) : ''}`).join('；')}）</p>` : ''}`;
+    <tr><td colspan="7"><b>${a.currencyUnknown ? '待确认币种期初结余（原值未归类）' : (showFiltered ? '账面期末余额（全量）' : '期末余额')}</b></td><td class="num r"><b>${a.close.toFixed(2)}</b></td><td>${a.currencyUnknown ? '待确认币种' : ''}</td><td></td></tr></tbody></table>${print ? '' : '</div>'}${(a.pendingReturns && a.pendingReturns.length) ? `<p class="sub-t" style="margin:6px 0 4px"><b>预计/在途退货（未过账，尚未冲减上述账面余额）：</b>合计 ${money(a.pendingReturnTotal || 0, a.currency)}（${a.pendingReturns.map(r => `${esc(r.no)} ${money(r.amount, a.currency)}${r.preRefunded ? ' · 预退款 ' + money(r.refunded, a.currency) : ''}`).join('；')}）</p>` : ''}`;
   }).join('') : '';
+  const repCurSums = {};
+  if (mo && d.repairLines && d.repairLines.length) {
+    for (const r of d.repairLines) {
+      const rc = String(r.currency || '').trim().toUpperCase() || 'CNY';
+      if (!repCurSums[rc]) repCurSums[rc] = { total: 0, paid: 0, unpaid: 0 };
+      repCurSums[rc].total = +(repCurSums[rc].total + (+r.totalAmount || 0)).toFixed(2);
+      repCurSums[rc].paid = +(repCurSums[rc].paid + (+r.paid || 0)).toFixed(2);
+      repCurSums[rc].unpaid = +(repCurSums[rc].unpaid + (r.payMeta ? (+r.payMeta.unpaid || 0) : Math.max(0, (+r.totalAmount || 0) - (+r.paid || 0)))).toFixed(2);
+    }
+  }
+  const repSumEntries = Object.entries(repCurSums).sort(([a], [b]) => (a === 'CNY' ? -1 : b === 'CNY' ? 1 : a.localeCompare(b)));
   const repSec = mo && d.repairLines && d.repairLines.length ? `<h4 style="margin:18px 0 6px">维修工单费用明细（含配件 / 服务 / 工时 / 上门及其他费用）${filterTag}${recFilter === 'reconciled' ? ' · 仅已对账' : recFilter === 'unreconciled' ? ' · 仅未对账' : ''}</h4>
-    <table class="${cls}"><thead><tr><th>日期</th><th>工单号</th><th>设备 / 维修项</th><th class="num r">配件费</th><th class="num r">服务/维修费</th><th class="num r">工时费</th><th class="num r">其他费</th><th class="num r">应收合计</th><th class="num r">已收</th><th class="num r">未收</th><th>收款状态</th></tr></thead><tbody>
-    ${d.repairLines.map(r => `<tr><td>${esc(r.date)}</td><td>${print ? esc(r.no) : `<a class="link" data-act="repairView" data-id="${esc(r.id)}">${esc(r.no)}</a>`}${_recBadge(_recOrder('repair', r.id), print)}</td><td>${esc(r.deviceName || '-')}${(r.serviceItems || []).length ? `<div class="sub-t">${esc(r.serviceItems.map(s => s.name + ' ¥' + (+s.amount || 0).toFixed(2)).join('、'))}</div>` : ''}</td><td class="num r">${money(r.partsTotal || 0)}</td><td class="num r">${money(r.serviceTotal || 0)}</td><td class="num r">${money(r.laborFee || 0)}</td><td class="num r">${money(r.otherFee || 0)}</td><td class="num r"><b>${money(r.totalAmount || 0)}</b></td><td class="num r">${money(r.paid || 0)}</td><td class="num r">${money(r.payMeta ? r.payMeta.unpaid : 0)}</td><td>${_payCell(r.payMeta, print, 'CNY')}</td></tr>`).join('')}
-    </tbody></table>` : '';
+    ${print ? '' : '<div class="table-wrap">'}<table class="${cls}"><thead><tr><th>日期</th><th>工单号</th><th>设备 / 维修项</th><th class="num r">配件费</th><th class="num r">服务/维修费</th><th class="num r">工时费</th><th class="num r">其他费</th><th class="num r">应收合计</th><th class="num r">已收</th><th class="num r">未收</th><th>收款状态</th></tr></thead><tbody>
+    ${d.repairLines.map(r => { const rc = String(r.currency || '').trim().toUpperCase() || 'CNY'; return `<tr><td>${esc(r.date)}</td><td>${print ? esc(r.no) : `<a class="link" data-act="repairView" data-id="${esc(r.id)}">${esc(r.no)}</a>`}${_recBadge(_recOrder('repair', r.id), print)}</td><td>${esc(r.deviceName || '-')}${(r.serviceItems || []).length ? `<div class="sub-t">${esc(r.serviceItems.map(s => s.name + ' ' + money(+s.amount || 0, rc)).join('、'))}</div>` : ''}</td><td class="num r">${money(r.partsTotal || 0, rc)}</td><td class="num r">${money(r.serviceTotal || 0, rc)}</td><td class="num r">${money(r.laborFee || 0, rc)}</td><td class="num r">${money(r.otherFee || 0, rc)}</td><td class="num r"><b>${money(r.totalAmount || 0, rc)}</b></td><td class="num r">${money(r.paid || 0, rc)}</td><td class="num r">${money(r.payMeta ? r.payMeta.unpaid : 0, rc)}</td><td>${_payCell(r.payMeta, print, rc)}</td></tr>`; }).join('')}
+    ${repSumEntries.map(([rc, st]) => `<tr class="sub-row"><td colspan="7"><b>维修应收汇总（${esc(rc)}）</b></td><td class="num r"><b>${money(st.total, rc)}</b></td><td class="num r"><b>${money(st.paid, rc)}</b></td><td class="num r"><b>${money(st.unpaid, rc)}</b></td><td>${esc(rc)}</td></tr>`).join('')}
+    </tbody></table>${print ? '' : '</div>'}` : '';
   if (!mo) return tbl+acc;
   const g=grainStatement(name,from,to);
   const gRows = (g.rows || []).map(r => ({ ...r, payMeta: _payMeta('grain', r) })).filter(r => _matchPay(r.payMeta, payFilter));
@@ -11570,8 +11622,24 @@ function stExport() {
     }
     const expRepairs = d.repairLines || [];
     if (expRepairs.length) {
-      rows.push([], ['维修工单费用明细'], ['日期', '工单号', '设备', '服务项明细', '配件费', '服务/维修费', '工时费', '其他费', '应收合计', '已收', '未收', '收款状态', '收款日期']);
-      for (const r of expRepairs) rows.push([r.date, r.no, r.deviceName || '', (r.serviceItems || []).map(s => s.name + ':' + (+s.amount || 0).toFixed(2)).join('；'), (+r.partsTotal || 0).toFixed(2), (+r.serviceTotal || 0).toFixed(2), (+r.laborFee || 0).toFixed(2), (+r.otherFee || 0).toFixed(2), (+r.totalAmount || 0).toFixed(2), (+r.paid || 0).toFixed(2), r.payMeta ? r.payMeta.unpaid.toFixed(2) : '0.00', r.payMeta ? r.payMeta.label : '', r.payMeta ? r.payMeta.paidDate : '']);
+      rows.push([], ['维修工单费用明细'], ['日期', '工单号', '币种', '设备', '服务项明细', '配件费', '服务/维修费', '工时费', '其他费', '应收合计', '已收', '未收', '收款状态', '收款日期']);
+      const repSums = {};
+      for (const r of expRepairs) {
+        const rc = String(r.currency || '').trim().toUpperCase() || 'CNY';
+        const unp = r.payMeta ? +r.payMeta.unpaid : Math.max(0, (+r.totalAmount || 0) - (+r.paid || 0));
+        if (!repSums[rc]) repSums[rc] = { parts: 0, svc: 0, labor: 0, other: 0, total: 0, paid: 0, unpaid: 0 };
+        repSums[rc].parts = +(repSums[rc].parts + (+r.partsTotal || 0)).toFixed(2);
+        repSums[rc].svc = +(repSums[rc].svc + (+r.serviceTotal || 0)).toFixed(2);
+        repSums[rc].labor = +(repSums[rc].labor + (+r.laborFee || 0)).toFixed(2);
+        repSums[rc].other = +(repSums[rc].other + (+r.otherFee || 0)).toFixed(2);
+        repSums[rc].total = +(repSums[rc].total + (+r.totalAmount || 0)).toFixed(2);
+        repSums[rc].paid = +(repSums[rc].paid + (+r.paid || 0)).toFixed(2);
+        repSums[rc].unpaid = +(repSums[rc].unpaid + unp).toFixed(2);
+        rows.push([r.date, r.no, rc, r.deviceName || '', (r.serviceItems || []).map(s => s.name + ':' + (+s.amount || 0).toFixed(2)).join('；'), (+r.partsTotal || 0).toFixed(2), (+r.serviceTotal || 0).toFixed(2), (+r.laborFee || 0).toFixed(2), (+r.otherFee || 0).toFixed(2), (+r.totalAmount || 0).toFixed(2), (+r.paid || 0).toFixed(2), unp.toFixed(2), r.payMeta ? r.payMeta.label : '', r.payMeta ? r.payMeta.paidDate : '']);
+      }
+      for (const [rc, st] of Object.entries(repSums).sort(([a], [b]) => (a === 'CNY' ? -1 : b === 'CNY' ? 1 : a.localeCompare(b)))) {
+        rows.push(['', `维修应收汇总（${rc}）`, rc, '', '', st.parts.toFixed(2), st.svc.toFixed(2), st.labor.toFixed(2), st.other.toFixed(2), st.total.toFixed(2), st.paid.toFixed(2), st.unpaid.toFixed(2), '', '']);
+      }
     }
     const g=grainStatement(ui.stName,ui.stFrom,ui.stTo);
     const gRows = (g.rows || []).map(r => ({ ...r, payMeta: _payMeta('grain', r) })).filter(r => _matchPay(r.payMeta, payFilter));
@@ -22130,16 +22198,18 @@ function partyPaymentView(type, id) {
   const gEntries = grainPartyEntries(type, id), gDue = grainPartyDue(kind,id);
   const pendingRes = unappliedPartyByCurrency(kind, id);
   const dueRes = partyDueByCurrency(kind, id);
+  const repDueRes = isC && typeof repairDueByCurrency === 'function' ? repairDueByCurrency(id) : null;
   const defCur = isC ? salesCurrency() : 'CNY';
   const canOpenWriteoff = openRem > 0.001 && !openCurInfo.ambiguous;
   const mergeCount = open.length + (canOpenWriteoff ? 1 : 0);
   openModal(`${modalHead((isC ? '客户收款' : '供应商付款') + ' · ' + esc(party.name))}<div class="m-body">
-    <div class="grid mb" style="grid-template-columns:repeat(auto-fit,minmax(138px,1fr));gap:10px">
-      <div class="card kpi"><label>当前${isC ? '应收' : '应付'}${dueRes.isMultiCurrency ? '（按原币）' : ''}</label><div class="v" style="white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.3;font-size:${dueRes.isMultiCurrency || dueRes.ambiguous?.length ? '15px' : '20px'}">${formatMultiCurrencyDue(dueRes, { defaultCur: defCur, html: true })}</div></div>
-      <div class="card kpi"><label>未核销${isC ? '预收' : '预付'}${pendingRes.isMultiCurrency ? '（按原币）' : ''}</label><div class="v" style="white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.3;font-size:${pendingRes.isMultiCurrency ? '15px' : '20px'}">${formatMultiCurrencyDue(pendingRes, { defaultCur: defCur, html: true })}</div></div>
-      ${openBal !== 0 ? `<div class="card kpi"><label>期初原值${openCurInfo.ambiguous ? '（待确认币种）' : `（${openCur}）`}</label><div class="v" style="white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.3;font-size:${openCurInfo.ambiguous ? '16px' : '20px'}">${openCurInfo.ambiguous ? `<span style="color:#b45309">${openBal.toFixed(2)}</span>` : money(openBal, openCur)}</div></div>` : ''}
-      ${openBal > 0 ? `<div class="card kpi"><label>期初待结</label><div class="v" style="white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.3;font-size:${openCurInfo.ambiguous ? '16px' : '20px'}">${openCurInfo.ambiguous ? `<span style="color:#b45309">${openRem.toFixed(2)}</span>` : money(openRem, openCur)}</div></div>` : openBal < 0 ? `<div class="card kpi"><label>期初性质</label><div class="v" style="white-space:normal;font-size:15px">历史${advLabel}</div></div>` : ''}
-      ${gEntries.length ? `<div class="card kpi"><label>其中粮食待结</label><div class="v" style="white-space:normal;font-size:20px">${money(gDue)}</div></div>` : ''}
+    <div class="grid mb" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px">
+      <div class="card kpi" style="flex-direction:column;align-items:flex-start;gap:4px"><label>当前${isC ? '应收' : '应付'}${dueRes.isMultiCurrency ? '（按原币）' : ''}</label><div class="v" style="white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.3;font-size:${dueRes.isMultiCurrency || dueRes.ambiguous?.length ? '15px' : '20px'}">${formatMultiCurrencyDue(dueRes, { defaultCur: defCur, html: true })}</div></div>
+      <div class="card kpi" style="flex-direction:column;align-items:flex-start;gap:4px"><label>未核销${isC ? '预收' : '预付'}${pendingRes.isMultiCurrency ? '（按原币）' : ''}</label><div class="v" style="white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.3;font-size:${pendingRes.isMultiCurrency ? '15px' : '20px'}">${formatMultiCurrencyDue(pendingRes, { defaultCur: defCur, html: true })}</div></div>
+      ${openBal !== 0 ? `<div class="card kpi" style="flex-direction:column;align-items:flex-start;gap:4px"><label>期初原值${openCurInfo.ambiguous ? '（待确认币种）' : `（${openCur}）`}</label><div class="v" style="white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.3;font-size:${openCurInfo.ambiguous ? '16px' : '20px'}">${openCurInfo.ambiguous ? `<span style="color:#b45309">${openBal.toFixed(2)}</span>` : money(openBal, openCur)}</div></div>` : ''}
+      ${openBal > 0 ? `<div class="card kpi" style="flex-direction:column;align-items:flex-start;gap:4px"><label>期初待结</label><div class="v" style="white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.3;font-size:${openCurInfo.ambiguous ? '16px' : '20px'}">${openCurInfo.ambiguous ? `<span style="color:#b45309">${openRem.toFixed(2)}</span>` : money(openRem, openCur)}</div></div>` : openBal < 0 ? `<div class="card kpi" style="flex-direction:column;align-items:flex-start;gap:4px"><label>期初性质</label><div class="v" style="white-space:normal;font-size:15px">历史${advLabel}</div></div>` : ''}
+      ${gEntries.length ? `<div class="card kpi" style="flex-direction:column;align-items:flex-start;gap:4px"><label>其中粮食待结</label><div class="v" style="white-space:normal;font-size:20px">${money(gDue)}</div></div>` : ''}
+      ${repDueRes && repDueRes.entries.length ? `<div class="card kpi" style="flex-direction:column;align-items:flex-start;gap:4px"><label>其中维修待结</label><div class="v" style="white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.3;font-size:${repDueRes.isMultiCurrency ? '15px' : '20px'}">${formatMultiCurrencyDue(repDueRes, { defaultCur: 'CNY', html: true })}</div></div>` : ''}
     </div>
     ${openCurInfo.ambiguous ? `<div class="note orange" style="margin-bottom:12px">该客户历史期初余额（${openBal.toFixed(2)}）未明确币种，且系统曾启用/切换外币；为避免误算，暂不可核销期初，请先编辑客户档案确认「期初币种」。</div>` : ''}
     <div class="card" style="margin-bottom:14px"><div class="card-head" style="flex-wrap:wrap;gap:6px"><h3>登记${isC ? '收款' : '付款'}</h3><span class="sub-t">可指定${openLabel}或订单核销；不关联则记为未核销${advLabel}</span></div><div class="card-body"><div class="form-grid">
@@ -22359,7 +22429,7 @@ function pageParty(type) {
     ...(isC ? [{t:'负责人', r:r => esc(r.ownerName || r.creator || '-'), s:r => r.ownerName || r.creator || ''}] : []),
     {t:'订单数', cls:'num', r:r => { const gn = gOrders(r.id).length; return `${partyOrderCount(r.id)}${gn ? `<div class="sub-t">含粮食 ${gn}</div>` : ''}`; }, s:r => partyOrderCount(r.id)},
     {t:isC ? '累计消费' : '累计采购', cls:'num', r:r => formatMultiCurrencyDue(partyAmountRes(r.id), { defaultCur: defCur }), s:r => sortKeyForMultiCurrencyDue(partyAmountRes(r.id), defCur)},
-    {t:isC ? '应收' : '应付', cls:'num', r:r => { const dr = partyDueByCurrency(kind, r.id), gd = grainPartyDue(kind, r.id), rd = isC ? repairPartyDue(r.id) : 0, pend = typeof retPendingUnpaid === 'function' ? retPendingUnpaid(kind, r.id) : 0; return `${formatMultiCurrencyDue(dr, { defaultCur: defCur, html: true })}${pend > 0.005 ? `<div class="sub-t">在途退货 ${money(pend)}</div>` : ''}${gd > 0.001 ? `<div class="sub-t">含粮食 ${money(gd, 'CNY')}</div>` : ''}${rd > 0.001 ? `<div class="sub-t">含维修 ${money(rd, 'CNY')}</div>` : ''}`; }, s:r => sortKeyForMultiCurrencyDue(partyDueByCurrency(kind, r.id), defCur)},
+    {t:isC ? '应收' : '应付', cls:'num', r:r => { const dr = partyDueByCurrency(kind, r.id), gd = grainPartyDue(kind, r.id), repRes = isC && typeof repairDueByCurrency === 'function' ? repairDueByCurrency(r.id) : null, rd = isC ? repairPartyDue(r.id) : 0, pend = typeof retPendingUnpaid === 'function' ? retPendingUnpaid(kind, r.id) : 0; const repSub = repRes && repRes.entries.length ? `<div class="sub-t">含维修 ${formatMultiCurrencyDue(repRes, { defaultCur: 'CNY' })}</div>` : (rd > 0.001 ? `<div class="sub-t">含维修 ${money(rd, 'CNY')}</div>` : ''); return `${formatMultiCurrencyDue(dr, { defaultCur: defCur, html: true })}${pend > 0.005 ? `<div class="sub-t">在途退货 ${money(pend)}</div>` : ''}${gd > 0.001 ? `<div class="sub-t">含粮食 ${money(gd, 'CNY')}</div>` : ''}${repSub}`; }, s:r => sortKeyForMultiCurrencyDue(partyDueByCurrency(kind, r.id), defCur)},
     {t:'最近交易', r:r => partyLastDate(r.id), s:r => partyLastDate(r.id)},
     ...(_canPartyPrice ? [{t:'专属价', cls:'num', r:r => { const n = Object.keys(r.prices || {}).length; return n ? `<a class="link" data-act="priceManage" data-id="${type}|${r.id}">${n} 个商品</a>` : '<span class="sub-t">-</span>'; }, s:r => Object.keys(r.prices || {}).length}] : []),
     {t:'操作', r:r => `<div class="ops">${tbtn('订单', 'partyOrders', type + '|' + r.id)}${_canPartyEdit ? tbtn('编辑', 'edit', type + '|' + r.id) : ''}${tbtn('更多 ▾', 'partyMore', type + '|' + r.id)}</div>`}
@@ -26281,7 +26351,7 @@ function pageFinance() {
     const rowTotal = r => (r.k === 'repair' || r.k === 'opening') ? (+r.o.totalAmount || 0) : orderTotal(r.o);
     const rowPaid = r => (r.k === 'repair' || r.k === 'opening') ? (+r.o.paid || 0) : (r.o[ORD[r.k].paidKey] || 0);
     const rowUnpaid = r => r.k === 'opening' ? (+r.o.unpaid || 0) : (r.k === 'repair' ? repairUnpaid(r.o) : unpaidOf(r.k, r.o));
-    const rowCur = r => r.k === 'opening' ? (r.o.openCurAmbiguous ? '' : (r.o.currency || (kind === 'sales' ? salesCurrency() : 'CNY'))) : r.k === 'repair' ? 'CNY' : currencyFor(r.k, r.o);
+    const rowCur = r => r.k === 'opening' ? (r.o.openCurAmbiguous ? '' : (r.o.currency || (kind === 'sales' ? salesCurrency() : 'CNY'))) : r.k === 'repair' ? (r.o.currency || 'CNY') : currencyFor(r.k, r.o);
     const fmtRowMoney = (r, v) => (r.k === 'opening' && r.o.openCurAmbiguous) ? `<span style="color:#b45309">${(+v || 0).toFixed(2)}（待确认币种）</span>` : money(v, rowCur(r));
     mountList(key, {rows:() => [...openingRows, ...db[C.db].filter(o => o.status !== '已作废' && unpaidOf(kind, o) > 0.001).map(o => ({o, k:kind})), ...db[R.db].filter(o => o.status !== '已作废' && unpaidOf(rk, o) > 0.001).map(o => ({o, k:rk})), ...repairRows],
       search:r => r.o.no + rowParty(r), empty:'全部结清 🎉', columns:[
