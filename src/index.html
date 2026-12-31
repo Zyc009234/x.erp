@@ -33724,6 +33724,9 @@ function buildContractSourceSnapClient({ partyRec = null, partyName = '', orderR
     amountCommas: safeAmt > 0 ? (cv?.formatNumberWithCommas ? cv.formatNumberWithCommas(safeAmt) : safeAmt.toFixed(2)) : '',
     amountFixed2: safeAmt > 0 ? safeAmt.toFixed(2) : '',
     amountUpper: safeAmt > 0 ? (cv?.formatContractAmountUpper ? cv.formatContractAmountUpper(safeAmt, normCur) : '') : '',
+    orderAddress: String(orderRec?.address || '').trim(),
+    regAddress: String(partyRec?.regAddress || '').trim(),
+    contactAddress: String(partyRec?.address || '').trim(),
     address: String(orderRec?.address || partyRec?.regAddress || partyRec?.address || '').trim(),
     bankAccount: String(partyRec?.bankAccount || '').trim(),
   };
@@ -33742,7 +33745,14 @@ function detectStaleContractValuesClient(plainBody, prevSnap, nextSnap) {
     seenVals.add(ov);
     hits.push({ field, label, oldValue: ov, newValue: nv, suggestedVar });
   };
-  [['partyName','对方单位','{{buyerName}}/{{sellerName}}'],['invoiceTitle','开票抬头','{{buyerName}}/{{sellerName}}'],['taxId','税号','{{buyerTaxNo}}/{{sellerTaxNo}}'],['orderNo','关联单号','{{orderNo}}'],['deliveryTerm','交货时间','{{deliveryTerm}}'],['address','地址','{{buyerAddress}}/{{sellerAddress}}'],['bankAccount','银行账号','{{buyerBankAccount}}/{{sellerBankAccount}}']].forEach(([f,l,sv]) => addHit(f, l, prevSnap[f], next[f], sv));
+  [['partyName','对方单位','{{buyerName}}/{{sellerName}}'],['invoiceTitle','开票抬头','{{buyerName}}/{{sellerName}}'],['taxId','税号','{{buyerTaxNo}}/{{sellerTaxNo}}'],['orderNo','关联单号','{{orderNo}}'],['deliveryTerm','交货时间','{{deliveryTerm}}'],['bankAccount','银行账号','{{buyerBankAccount}}/{{sellerBankAccount}}']].forEach(([f,l,sv]) => addHit(f, l, prevSnap[f], next[f], sv));
+  const nextAddrPool = [next.address, next.regAddress, next.contactAddress, next.orderAddress].map(v => String(v || '').trim()).filter(Boolean);
+  [['address','地址','{{buyerAddress}}/{{sellerAddress}}'],['regAddress','注册地址','{{buyerAddress}}/{{sellerAddress}}'],['contactAddress','联系地址','{{buyerAddress}}/{{sellerAddress}}'],['orderAddress','订单地址','{{buyerAddress}}/{{sellerAddress}}']].forEach(([f,l,sv]) => {
+    const ov = String(prevSnap[f] || '').trim();
+    if (ov.length < 2 || seenVals.has(ov) || nextAddrPool.some(nv => nv === ov || nv.includes(ov)) || !stripped.includes(ov)) return;
+    seenVals.add(ov);
+    hits.push({ field: f, label: l, oldValue: ov, newValue: String(next[f] || next.address || '').trim(), suggestedVar: sv });
+  });
   const prevAmtCents = cv?.toCanonicalCents ? cv.toCanonicalCents(prevSnap.amount || 0) : Math.round((Number(prevSnap.amount) || 0) * 100);
   const nextAmtCents = cv?.toCanonicalCents ? cv.toCanonicalCents(next.amount || 0) : Math.round((Number(next.amount) || 0) * 100);
   const prevCur = String(prevSnap.currency || 'CNY').trim().toUpperCase(), nextCur = String(next.currency || 'CNY').trim().toUpperCase();
@@ -33791,6 +33801,9 @@ function detectTemplateConcreteValuesClient(plainBody, curSnap) {
     addHit('amountUpper','金额大写',curSnap.amountUpper,'{{amountUpper}}');
   }
   addHit('address','地址',curSnap.address,'{{buyerAddress}}/{{sellerAddress}}');
+  addHit('regAddress','注册地址',curSnap.regAddress,'{{buyerAddress}}/{{sellerAddress}}');
+  addHit('contactAddress','联系地址',curSnap.contactAddress,'{{buyerAddress}}/{{sellerAddress}}');
+  addHit('orderAddress','订单地址',curSnap.orderAddress,'{{buyerAddress}}/{{sellerAddress}}');
   addHit('bankAccount','银行账号',curSnap.bankAccount,'{{buyerBankAccount}}/{{sellerBankAccount}}');
   return hits;
 }

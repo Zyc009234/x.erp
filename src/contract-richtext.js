@@ -1627,6 +1627,9 @@ function buildContractSourceSnap({ partyRec = null, partyName = '', orderRec = n
     amountCommas: safeAmt > 0 ? CONTRACT_VARS.formatNumberWithCommas(safeAmt) : '',
     amountFixed2: safeAmt > 0 ? safeAmt.toFixed(2) : '',
     amountUpper: safeAmt > 0 ? CONTRACT_VARS.formatContractAmountUpper(safeAmt, normCur) : '',
+    orderAddress: String(orderRec?.address || '').trim(),
+    regAddress: String(partyRec?.regAddress || '').trim(),
+    contactAddress: String(partyRec?.address || '').trim(),
     address: String(orderRec?.address || partyRec?.regAddress || partyRec?.address || '').trim(),
     bankAccount: String(partyRec?.bankAccount || '').trim(),
   };
@@ -1653,11 +1656,30 @@ function detectStaleContractValues(plainBody, prevSnap, nextSnap) {
     ['taxId', '税号', '{{buyerTaxNo}}/{{sellerTaxNo}}'],
     ['orderNo', '关联单号', '{{orderNo}}'],
     ['deliveryTerm', '交货时间', '{{deliveryTerm}}'],
-    ['address', '地址', '{{buyerAddress}}/{{sellerAddress}}'],
     ['bankAccount', '银行账号', '{{buyerBankAccount}}/{{sellerBankAccount}}'],
   ];
   for (const [field, label, suggestedVar] of strFields) {
     addHit(field, label, prevSnap[field], next[field], suggestedVar);
+  }
+  const nextAddrPool = [next.address, next.regAddress, next.contactAddress, next.orderAddress]
+    .map(v => String(v || '').trim())
+    .filter(Boolean);
+  const addAddrHit = (field, label, oldValue, newValue, suggestedVar) => {
+    const ov = String(oldValue || '').trim();
+    if (ov.length < 2 || seenVals.has(ov)) return;
+    if (nextAddrPool.some(nv => nv === ov || nv.includes(ov))) return;
+    if (!stripped.includes(ov)) return;
+    seenVals.add(ov);
+    hits.push({ field, label, oldValue: ov, newValue: String(newValue || '').trim(), suggestedVar });
+  };
+  const addrFields = [
+    ['address', '地址', '{{buyerAddress}}/{{sellerAddress}}'],
+    ['regAddress', '注册地址', '{{buyerAddress}}/{{sellerAddress}}'],
+    ['contactAddress', '联系地址', '{{buyerAddress}}/{{sellerAddress}}'],
+    ['orderAddress', '订单地址', '{{buyerAddress}}/{{sellerAddress}}'],
+  ];
+  for (const [field, label, suggestedVar] of addrFields) {
+    addAddrHit(field, label, prevSnap[field], next[field] || next.address, suggestedVar);
   }
   const prevAmtCents = CONTRACT_VARS.toCanonicalCents(prevSnap.amount || 0);
   const nextAmtCents = CONTRACT_VARS.toCanonicalCents(next.amount || 0);
@@ -1714,6 +1736,9 @@ function detectTemplateConcreteValues(plainBody, curSnap) {
     addHit('amountUpper', '金额大写', curSnap.amountUpper, '{{amountUpper}}');
   }
   addHit('address', '地址', curSnap.address, '{{buyerAddress}}/{{sellerAddress}}');
+  addHit('regAddress', '注册地址', curSnap.regAddress, '{{buyerAddress}}/{{sellerAddress}}');
+  addHit('contactAddress', '联系地址', curSnap.contactAddress, '{{buyerAddress}}/{{sellerAddress}}');
+  addHit('orderAddress', '订单地址', curSnap.orderAddress, '{{buyerAddress}}/{{sellerAddress}}');
   addHit('bankAccount', '银行账号', curSnap.bankAccount, '{{buyerBankAccount}}/{{sellerBankAccount}}');
   return hits;
 }
