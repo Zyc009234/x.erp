@@ -259,8 +259,8 @@ test('T1: Fresh portal install creates clean formal ledger + coherent reconciled
     }
     return Number(dr - cr) / 100;
   };
-  assert.equal(calcAcctBal('demo_acct_bank'), 147380, 'demo bank account balance must match');
-  assert.equal(glEnding('1002'), 147380, 'GL 1002 ending balance must match bank account');
+  assert.equal(calcAcctBal('demo_acct_bank'), 147760, 'demo bank account balance must match');
+  assert.equal(glEnding('1002'), 147760, 'GL 1002 ending balance must match bank account');
   assert.equal(calcAcctBal('demo_acct_cash'), 12350, 'demo cash account balance must match');
   assert.equal(glEnding('1001'), 12350, 'GL 1001 ending balance must match cash account');
   const adv1 = dd.advances.find(x => x.id === 'demo_adv_1');
@@ -513,4 +513,61 @@ test('T9: Packaging manifests include src/demo-seed.js across Docker, Windows, a
   assert.match(dockerignore, /^!src\/demo-seed\.js$/m);
   assert.match(winPs1, /src\\demo-seed\.js/);
   assert.match(fnosPs1, /src\\demo-seed\.js/);
+});
+
+test('R2: Demo ledger grain stockDocs, repair finance/GL parity, landed-cost lines & end-to-end actions', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-demo-r2-'));
+  const s = await spawnServer(t, dir, { XERP_INIT_DEMO_LEDGER: '1' });
+  const l = await ok(s.base, null, 'POST', '/api/login', { username: 'admin', password: 'admin123' });
+  const st = await ok(s.base, l.token, 'GET', '/api/demo/status');
+  assert.equal(st.isDemo, true);
+  assert.equal(st.mixed, false);
+  assert.equal(st.canClear, true);
+
+  const d = (await ok(s.base, l.token, 'GET', '/api/data')).data;
+  // 1) Grain docs link to real stockDocs with unitCost=1.2
+  const gr1 = d.grainDocs.find(x => x.id === 'demo_grain_1');
+  const gr2 = d.grainDocs.find(x => x.id === 'demo_grain_2');
+  const sdGr1 = d.stockDocs.find(x => x.id === 'demo_sd_gr1');
+  const sdGr2 = d.stockDocs.find(x => x.id === 'demo_sd_gr2');
+  assert.ok(gr1 && gr2 && sdGr1 && sdGr2);
+  assert.equal(gr1.stockDocId, 'demo_sd_gr1');
+  assert.equal(gr2.stockDocId, 'demo_sd_gr2');
+  assert.equal(gr1.unitCost, 1.2);
+  assert.equal(gr2.unitCost, 1.2);
+  assert.equal(sdGr1.status, '正常');
+  assert.equal(sdGr2.status, '正常');
+
+  // 2) Standard repair fields + finance + GL reconciliation
+  const rep1 = d.repairOrders.find(x => x.id === 'demo_rep_1');
+  const rep2 = d.repairOrders.find(x => x.id === 'demo_rep_2');
+  assert.equal(rep1.deviceName, '示例-伺服控制器 S200');
+  assert.equal(rep1.faultDesc, '示例-风扇异响');
+  assert.equal(rep1.totalAmount, 380);
+  assert.equal(rep1.serviceTotal, 380);
+  assert.equal(rep1.paid, 380);
+  assert.equal(rep2.totalAmount, 180);
+  assert.equal(rep2.serviceTotal, 180);
+  assert.equal(rep2.paid, 0);
+  const finRep1 = d.finance.find(x => x.id === 'demo_fin_rep1');
+  assert.ok(finRep1 && finRep1.category === '维修收款' && finRep1.amount === 380 && finRep1.ref === rep1.no);
+
+  // 3) Landed cost adjustment matches demo_po_1 & demo_sd_po1 (both lines, exact SKUs, 0 freight)
+  const lcaList = await ok(s.base, l.token, 'GET', '/api/landed-cost-adjustments');
+  const lca1 = lcaList.find(x => x.id === 'demo_lca_1');
+  assert.ok(lca1);
+  assert.equal(lca1.estimatedFreight, 0);
+  assert.equal(lca1.actualFreight, 0);
+  assert.equal(lca1.delta, 0);
+  assert.equal(lca1.lines.length, 2);
+  assert.deepEqual(lca1.lines.map(x => [x.lineId, x.sku, x.receivedQty]), [
+    ['demo_po1_l1', 'DEMO-J0001', 50],
+    ['demo_po1_l2', 'DEMO-J0002', 4],
+  ]);
+
+  // 4) Interactive demo workflows succeed without relaxing server validation
+  const appRet = await req(s.base, l.token, 'POST', '/api/grain-returns/demo_gret_1/approve', {});
+  assert.equal(appRet.status, 200, JSON.stringify(appRet.data));
+  const payGr2 = await req(s.base, l.token, 'POST', '/api/graindocs/demo_grain_2/pay', { amount: 280, account: 'demo_acct_bank', date: gr2.date });
+  assert.equal(payGr2.status, 200, JSON.stringify(payGr2.data));
 });

@@ -568,7 +568,13 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
   // Grain Purchase In & Sale Out (keeps demo_p7 stock=800kg, costLayer=800*1.2=960)
   const grain1No = tagNo('GR', 1);
   const grain2No = tagNo('GR', 2);
+  const sdGr1No = tagNo('RK', 4);
+  const sdGr2No = tagNo('CK', 4);
   const dGrain2 = dAgo(3);
+  const rep1No = tagNo('WX', 1);
+  const rep2No = tagNo('WX', 2);
+  const dRep1 = dAgo(11);
+  const dRep2 = dAgo(2);
   pushStock({ id: 'demo_sl_gr1', date: dGrain1, productId: 'demo_p7', wh: 'w1', kind: '其他入库', qty: 1000, unitCost: 1.2, ref: grain1No, note: '粮食收购示例入库' });
   pushStock({ id: 'demo_sl_gr2', date: dGrain2, productId: 'demo_p7', wh: 'w1', kind: '其他出库', qty: -200, unitCost: 1.2, ref: grain2No, note: '粮食销售出库示例' });
 
@@ -687,6 +693,18 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
         { productId: 'demo_p6', sourceLineId: 'demo_so2_l2', qty: 2, cost: 150, sale: 298 },
       ],
       remark: '销售出库示例', operator: '示例-赵仓管', createdAt: dSo2,
+    },
+    {
+      id: 'demo_sd_gr1', no: sdGr1No, dir: 'in', type: '其他入库', date: dGrain1, wh: 'w1', storeId: 'w1', status: '正常',
+      srcNo: grain1No,
+      items: [{ productId: 'demo_p7', qty: 1000, price: 1.2, cost: 1.2 }],
+      remark: '粮食收购示例入库', operator: '示例-赵仓管', createdAt: dGrain1,
+    },
+    {
+      id: 'demo_sd_gr2', no: sdGr2No, dir: 'out', type: '其他出库', date: dGrain2, wh: 'w1', storeId: 'w1', status: '正常',
+      srcNo: grain2No,
+      items: [{ productId: 'demo_p7', qty: 200, price: 1.2, cost: 1.2 }],
+      remark: '粮食销售出库示例', operator: '示例-赵仓管', createdAt: dGrain2,
     },
   ];
 
@@ -814,6 +832,7 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
     { id: 'demo_fin_util', date: dUtil, type: 'expense', category: '水电', amount: 1200, method: '银行转账', account: 'demo_acct_bank', ref: '', note: `${ym} 虚构水电费用` },
     { id: 'demo_fin_exp1', date: dExp1, type: 'expense', category: '差旅', amount: 650, method: '现金', account: 'demo_acct_cash', ref: tagNo('BX', 1), note: '已报销差旅费示例' },
     { id: 'demo_fin_adv1', date: dAdv1, type: 'expense', category: '备用金发放', nonExpense: true, amount: 2000, method: '银行转账', account: 'demo_acct_bank', ref: adv1No, note: '备用金发放 · 示例-张经理：示例员工备用金', operator: adminName },
+    { id: 'demo_fin_rep1', date: dRep1, type: 'income', category: '维修收款', amount: 380, method: '银行转账', account: 'demo_acct_bank', ref: rep1No, currency: 'CNY', storeId: 'w1', note: '示例维修工单收款' },
   ];
   const acctTransfers = [
     { id: 'demo_xfer_1', date: dGl4, from: 'demo_acct_bank', to: 'demo_acct_cash', amount: 3000, note: '示例-对公银行取现补充备用现金', operator: adminName },
@@ -837,12 +856,13 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       prevTargetCents: 0, targetCents: 0,
       date: dPo1, purchaseId: 'demo_po_1', purchaseNo: po1No, batchId: 'demo_pb_1', storeId: 'w1', wh: 'w1',
       receiptDocIds: ['demo_sd_po1'], receiptWhs: ['w1'], receiptStoreIds: ['w1'],
-      estimatedFreight: 100, actualFreight: 100, delta: 0, pendingDelta: 0,
+      estimatedFreight: 0, actualFreight: 0, delta: 0, pendingDelta: 0,
       inventoryDelta: 0, cogsDelta: 0, cogsAllocations: [],
       note: '示例-实际运费与预估一致（差额0元，不改变库存成本）',
       creator: adminName, creatorId: adminUserId, createdAt: stamp(dPo1),
       lines: [
-        { lineId: 'demo_po1_l1', productId: 'demo_p1', sku: 'DEMO-M0001', name: '示例-高精度轴承 M10', wh: 'w1', storeId: 'w1', receiptDocId: 'demo_sd_po1', receiptDocNo: sdPo1No, receivedQty: 50, unsoldQty: 50, soldQty: 0, delta: 0, inventoryDelta: 0, cogsDelta: 0, invCents: 0, cogsCents: 0, prevCost: 60, newCost: 60, layerDeltas: [] },
+        { lineId: 'demo_po1_l1', productId: 'demo_p1', sku: 'DEMO-J0001', name: '示例-高精度轴承 M10', wh: 'w1', storeId: 'w1', receiptDocId: 'demo_sd_po1', receiptDocNo: sdPo1No, receivedQty: 50, unsoldQty: 50, soldQty: 0, delta: 0, inventoryDelta: 0, cogsDelta: 0, invCents: 0, cogsCents: 0, prevCost: 60, newCost: 60, layerDeltas: [] },
+        { lineId: 'demo_po1_l2', productId: 'demo_p2', sku: 'DEMO-J0002', name: '示例-伺服驱动模块 S200', wh: 'w1', storeId: 'w1', receiptDocId: 'demo_sd_po1', receiptDocNo: sdPo1No, receivedQty: 4, unsoldQty: 4, soldQty: 0, delta: 0, inventoryDelta: 0, cogsDelta: 0, invCents: 0, cogsCents: 0, prevCost: 800, newCost: 800, layerDeltas: [] },
       ],
     },
   ];
@@ -997,6 +1017,16 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
         glLine('demo_gll_7b', '1002', '银行存款', 0, 300000, '银行账户转出现金'),
       ],
     },
+    {
+      id: 'demo_glv_8', bookId: glBookId, periodId: glPeriodId, date: dGl4, originalDate: dGl4,
+      no: tagNo('JV', 8), kind: 'manual', sourceKey: '', sourceEventId: '', ruleVersion: 1,
+      exchangeRate: null, currency: 'CNY', status: 'posted', version: 1,
+      summary: '示例维修工单收款确认收入', creatorId: adminUserId, at: stamp(dGl4),
+      lines: [
+        glLine('demo_gll_8a', '1002', '银行存款', 38000, 0, `收到维修款 ${rep1No}`),
+        glLine('demo_gll_8b', '6001', '销售收入', 0, 38000, `确认维修收入 ${rep1No}`),
+      ],
+    },
   ];
 
   // Contracts & Templates
@@ -1086,16 +1116,22 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
   ];
   const repairOrders = [
     {
-      id: 'demo_rep_1', no: tagNo('WX', 1), customerId: 'demo_c1', customerName: '示例-星河机电有限公司',
-      device: '示例-伺服控制器 S200', fault: '示例-风扇异响', date: dAgo(11),
-      status: '已完成', fee: 380, cost: 120, paid: 380, technician: '示例-钱技师',
-      remark: '虚构维修工单示例', createdAt: dAgo(11),
+      id: 'demo_rep_1', no: rep1No, customerId: 'demo_c1', customerName: '示例-星河机电有限公司',
+      deviceName: '示例-伺服控制器 S200', faultDesc: '示例-风扇异响', date: dRep1,
+      status: '已完成', parts: [], partsTotal: 0,
+      serviceItems: [{ name: '示例-设备检修服务', amount: 380 }], serviceTotal: 380,
+      laborFee: 0, otherFee: 0, totalAmount: 380, paid: 380,
+      currency: 'CNY', wh: 'w1', storeId: 'w1', technician: '示例-钱技师',
+      remark: '虚构维修工单示例', createdAt: dRep1,
     },
     {
-      id: 'demo_rep_2', no: tagNo('WX', 2), customerId: 'demo_c2', customerName: '示例-青蓝智能装备厂',
-      device: '示例-红外测温仪 IR-88', fault: '示例-校准偏差', date: dAgo(2),
-      status: '维修中', fee: 180, cost: 0, paid: 0, technician: '示例-钱技师',
-      remark: '虚构进行中维修单', createdAt: dAgo(2),
+      id: 'demo_rep_2', no: rep2No, customerId: 'demo_c2', customerName: '示例-青蓝智能装备厂',
+      deviceName: '示例-红外测温仪 IR-88', faultDesc: '示例-校准偏差', date: dRep2,
+      status: '维修中', parts: [], partsTotal: 0,
+      serviceItems: [{ name: '示例-传感器校准', amount: 180 }], serviceTotal: 180,
+      laborFee: 0, otherFee: 0, totalAmount: 180, paid: 0,
+      currency: 'CNY', wh: 'w1', storeId: 'w1', technician: '示例-钱技师',
+      remark: '虚构进行中维修单', createdAt: dRep2,
     },
   ];
 
@@ -1110,7 +1146,8 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       productId: 'demo_p7', productName: '示例-示范区优质小麦', wh: 'w1', storeId: 'w1',
       weightUnit: 'kg', unit: 'kg',
       grossWeight: 1200, tareWeight: 200, rawNet: 1000, netWeight: 1000, qty: 1000,
-      moisture: 12.5, impurity: 0.5, unitPrice: 1.2, baseUnitPrice: 1.2, amount: 1200, totalAmount: 1200, paid: 0,
+      moisture: 12.5, impurity: 0.5, unitPrice: 1.2, baseUnitPrice: 1.2, unitCost: 1.2, amount: 1200, totalAmount: 1200, paid: 0,
+      stockDocId: 'demo_sd_gr1', stockDocNo: sdGr1No,
       plateNo: '示例A·00001', status: '正常', remark: '虚构粮食过磅入库示例', createdAt: dGrain1,
     },
     {
@@ -1120,7 +1157,8 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       productId: 'demo_p7', productName: '示例-示范区优质小麦', wh: 'w1', storeId: 'w1',
       weightUnit: 'kg', unit: 'kg',
       grossWeight: 400, tareWeight: 200, rawNet: 200, netWeight: 200, qty: 200,
-      moisture: 12.5, impurity: 0.5, unitPrice: 1.4, baseUnitPrice: 1.4, amount: 280, totalAmount: 280, paid: 0,
+      moisture: 12.5, impurity: 0.5, unitPrice: 1.4, baseUnitPrice: 1.4, unitCost: 1.2, amount: 280, totalAmount: 280, paid: 0,
+      stockDocId: 'demo_sd_gr2', stockDocNo: sdGr2No,
       freightPayer: '公司支付', status: '正常', remark: '虚构粮食出库销售示例', createdAt: dGrain2,
     },
   ];
