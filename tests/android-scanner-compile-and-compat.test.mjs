@@ -142,7 +142,7 @@ test('android-scanner: full Android SDK 36 compile (aapt2 + javac) and AppStore 
       'link', '-o', path.join(tmp, 'raw.apk'), '-I', sdk.jar,
       '--manifest', path.join(APP, 'AndroidManifest.xml'),
       '--java', genDir, '--min-sdk-version', '24', '--target-sdk-version', '36',
-      '--version-code', '30201', '--version-name', '3.2.1',
+      '--version-code', '30202', '--version-name', '3.2.2',
       path.join(tmp, 'res.zip'),
     ], { stdio: 'pipe' });
 
