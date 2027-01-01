@@ -326,9 +326,13 @@ test('Group 2 (#82): real cross-day grain payment badge, filtered balance labels
   const sd = ctx.statementData('双币客户', '2026-12-01', '2026-12-31', 'cost', 'order', 'unpaid');
   assert.equal(sd.lines.some(x => x.o.no === 'CK-3'), false, 'Standalone stockDoc must not appear in unpaid filter');
 
-  // 82-05: Repair order 10 CNY converted to 80 PHP in PHP sales receivable ledger
-  const rpEv = sd.acc[0].ev.find(e => e.no === 'WX-1');
-  assert.equal(rpEv.add, 80, '10 CNY repair must convert to 80 PHP');
+  // 82-05: Repair order 10 CNY stays in its own CNY sub-ledger (original-currency grouping parity)
+  const cnyAcc = sd.acc.find(a => a.currency === 'CNY');
+  assert.ok(cnyAcc, 'CNY sub-ledger must exist for legacy CNY repair order');
+  const rpEv = cnyAcc.ev.find(e => e.no === 'WX-1');
+  assert.equal(rpEv.add, 10, '10 CNY repair must stay 10 CNY in CNY sub-ledger');
+  const phpAcc = sd.acc.find(a => a.currency === 'PHP');
+  assert.ok(phpAcc && !phpAcc.ev.some(e => e.no === 'WX-1'), 'CNY repair must NOT be converted into PHP sub-ledger');
 
   // 82-02: HTML shows clear book balance vs filtered summary
   const html = ctx.statementHtml('双币客户', '2026-12-01', '2026-12-31', true, false);
