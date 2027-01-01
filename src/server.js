@@ -33337,11 +33337,12 @@ function indexHtml() {
   try { return (INDEX_HTML = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8')); } catch (e) {}
   return '<h1>x.erp 服务端运行中</h1>';
 }
-// 前端用到的第三方库随程序一起发布（图表、Excel 导入），不依赖外网
-const VENDOR = ['chart.umd.min.js', 'xlsx.full.min.js', 'i18n.js', 'i18n-en.json', 'i18n-zh-TW.json', 'i18n-es.json', 'contract-vars.js'], vendorCache = {};
+// 前端用到的第三方库随程序一起发布（图表、Excel 导入、合同变量、PDF 预览），不依赖外网
+const VENDOR = ['chart.umd.min.js', 'xlsx.full.min.js', 'i18n.js', 'i18n-en.json', 'i18n-zh-TW.json', 'i18n-es.json', 'contract-vars.js', 'pdf.min.js', 'pdf.worker.min.js'], vendorCache = {};
+const PDF_CMAP_RE = /^pdf-cmaps\/[A-Za-z0-9._-]+\.bcmap$/;
 function vendorFile(p) {
   const name = p.startsWith('/vendor/') && p.slice(8);
-  if (!VENDOR.includes(name)) return null;
+  if (!name || name.includes('..') || !(VENDOR.includes(name) || PDF_CMAP_RE.test(name))) return null;
   if (vendorCache[name]) return vendorCache[name];
   try { const sea = require('node:sea'); if (sea.isSea()) return (vendorCache[name] = Buffer.from(sea.getAsset('vendor/' + name))); } catch (e) {}
   try { return (vendorCache[name] = fs.readFileSync(path.join(__dirname, 'vendor', name))); } catch (e) { return null; }
@@ -33418,7 +33419,7 @@ const server = http.createServer(async (req, res) => {
       return sendBody(res, 200, DEMO ? indexHtml().replace('</head>', '<script>window.XERP_DEMO = 1;</script></head>') : indexHtml(), { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
     }
     const v = req.method === 'GET' && vendorFile(url.pathname);
-    if (v) return sendBody(res, 200, v, { 'Content-Type': url.pathname.endsWith('.json')?'application/json; charset=utf-8':'text/javascript; charset=utf-8', 'Cache-Control': url.pathname.includes('i18n')?'no-cache':'public, max-age=604800' });
+    if (v) return sendBody(res, 200, v, { 'Content-Type': url.pathname.endsWith('.json')?'application/json; charset=utf-8':(url.pathname.endsWith('.bcmap')?'application/octet-stream':'text/javascript; charset=utf-8'), 'Cache-Control': url.pathname.includes('i18n')?'no-cache':'public, max-age=604800' });
     res.writeHead(404); return res.end();
   }
   const ctx = { ip: clientIp(req), method: req.method, query: url.searchParams, headers: req.headers, body: {}, user: null, params: {}, perms: new Set() };
