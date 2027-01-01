@@ -197,4 +197,86 @@ test('Supplier bill split across orders, independent carriage by same vendor and
   assert.equal(result.supplierFreightDueCents,667);
   assert.equal(result.landedCost,5);
   assert.equal(result.taxSummary.grossCents,10500);
+  const src=fs.readFileSync('src/index.html','utf8');
+  const group=vm.runInNewContext(src.slice(src.indexOf('function supplierFreightBills('),src.indexOf('function supplierFreightPanel('))+';supplierFreightBills');
+  const bills=group((await data()).purchases,po.supplierId);
+  assert.equal(bills.length,2);
+  const common=bills.find(b=>b.reference==='A2');
+  assert.equal(common.cents,101);
+  assert.equal(common.shares.size,2);
+  const account=(await data()).accounts[0].id;
+  const pay={account,date,partyId:po.supplierId,orders:[],amount:1.01,bills:[{id:common.id,amount:1.01}]};
+  const url='party-payments/with-freight';
+  assert.equal((await h.admin('POST','/api/'+url,{...pay,bills:rows.map(r=>({id:r.id,amount:1.01})),amount:2.02,idempotencyKey:crypto.randomUUID()})).status,409);
+  const transfer=await post(url,{...pay,idempotencyKey:crypto.randomUUID()});
+  assert.equal(transfer.financeIds.length,1);
+  const due=async()=>(await data()).purchases.reduce((n,o)=>n+(o.supplierFreightDueCents||0),0);
+  assert.equal(await due(),600);
+  const previousId=group((await data()).purchases,po.supplierId).find(b=>b.reference==='A2').previousId;
+  await post('receipt-freight/'+rows[1].id+'/settle',{date,account,action:'refund',previousId});
+  assert.equal(await due(),701);
+});
+
+test('One bank transfer clears goods and supplier freight once, with independent refund',async t=>{
+  const {h,post,data,date,po,receive,fee}=await setup(t,false,0);
+  const gl=(path,b={})=>post('accounting/'+path,{...b,idempotencyKey:crypto.randomUUID()});
+  const book=await gl('books',{code:'CNY',name:'CNY',currency:'CNY',startDate:date,independentReview:false,legacyPolicy:'grossAsNet'});
+  const path='books/'+book.id;
+  await gl(path+'/periods',{start:date,end:date});
+  await receive(4,{...fee,currency:'CNY',amount:6,payee:'supplier',carrierId:po.supplierId,amountMode:'additional'});
+  const order=async()=>(await data()).purchases.find(o=>o.id===po.id);
+  const bill=async()=>(await order()).supplierFreightEntries.find(e=>e.bill).bill;
+  const account=(await data()).accounts[0].id;
+  const body={partyId:po.supplierId,date,account,amount:106,orders:[{orderId:po.id,amount:100}],
+    bills:[{id:(await bill()).id,amount:6,previousId:''}],idempotencyKey:crypto.randomUUID()};
+  const url='party-payments/with-freight';
+  assert.equal((await h.admin('POST','/api/'+url,{...body,amount:107,idempotencyKey:crypto.randomUUID()})).status,400);
+  assert.equal((await order()).paid||0,0);
+  assert.equal((await order()).supplierFreightDueCents,600);
+  const result=await post(url,body);
+  assert.deepEqual((await post(url,body)).financeIds,result.financeIds);
+  assert.equal(result.financeIds.length,2);
+  const html=fs.readFileSync('src/index.html','utf8');
+  const payRows=vm.runInNewContext(html.slice(html.indexOf('const PAY_CATS ='),html.indexOf('function pagePays('))+';payRows',{
+    db:await data(),ORD:{purchase:{db:'purchases',partyKey:'supplierId'},purchaseReturn:{db:'purchaseReturns',partyKey:'supplierId'}},
+    partyById:()=>({name:'示例供货商'}),partyName:()=>'示例供货商'
+  });
+  const paymentsReport=payRows('purchase').filter(r=>r.partyId===po.supplierId);
+  assert.equal(paymentsReport.reduce((n,r)=>n+r.sign*r.f.amount,0),106);
+  assert.equal((await order()).paid,100);
+  assert.equal((await order()).supplierFreightDueCents,0);
+  const stmt=await post('bank-statements',{account,idempotencyKey:crypto.randomUUID(),rows:[{externalId:'transfer',date,type:'expense',amount:106}]});
+  const matched=await post('bank-statements/'+stmt.id+'/match',{rowId:stmt.rows[0].id,version:stmt.version,financeIds:result.financeIds,idempotencyKey:crypto.randomUUID()});
+  assert.equal(matched.rows[0].status,'已勾对');
+  assert.deepEqual((await gl(path+'/generate')).errors,[]);
+  const vs=await h.ok('GET','/api/accounting/'+path+'/vouchers');
+  const payments=vs.filter(v=>result.financeIds.includes(v.sourceKey.split(':')[1]));
+  assert.equal(payments.length,2);
+  assert.equal(payments.flatMap(v=>v.lines).reduce((s,l)=>s+l.creditCents,0),10600);
+  const paid=await bill();
+  await post('receipt-freight/'+paid.id+'/settle',{date,account,action:'refund',previousId:paid.previousId});
+  assert.equal((await order()).supplierFreightDueCents,600);
+  assert.equal((await order()).paid,100);
+  const only={...body,amount:6,orders:[],idempotencyKey:crypto.randomUUID()};
+  assert.equal((await h.admin('POST','/api/'+url,only)).status,409);
+  only.bills[0].previousId=(await bill()).previousId;
+  await post(url,{...only,idempotencyKey:crypto.randomUUID()});
+  assert.equal((await order()).supplierFreightDueCents,0);
+});
+
+test('Ordinary supplier payment leaves only freight payable, survives restore, clears without advance',async t=>{
+  const {h,post,data,date,po,receive,fee}=await setup(t,false,0);
+  await receive(4,{...fee,currency:'CNY',amount:6,payee:'supplier',carrierId:po.supplierId,amountMode:'additional'});
+  const account=(await data()).accounts[0].id;
+  const base={partyId:po.supplierId,account,date};
+  await post('party-payments',{...base,partyType:'supplier',orderId:po.id,amount:100});
+  await post('restore',await h.ok('GET','/api/backup'));
+  const order=async()=>(await data()).purchases.find(o=>o.id===po.id);
+  assert.equal((await order()).paid,100);
+  assert.equal((await order()).supplierFreightDueCents,600);
+  const {id,previousId}=(await order()).supplierFreightEntries[0].bill;
+  await post('party-payments/with-freight',{...base,orders:[],bills:[{id,previousId,amount:6}],amount:6,idempotencyKey:crypto.randomUUID()});
+  assert.equal((await order()).supplierFreightDueCents,0);
+  assert.equal((await data()).partyPayments.length,1);
+  assert.equal((await data()).finance.reduce((s,f)=>s+f.amount,0),106);
 });

@@ -4818,7 +4818,7 @@ function partyPaymentRefLabel(allocs) {
   const uniqNos = [...new Set(allocs.map(a => a.no).filter(Boolean))];
   return uniqNos.slice(0, 3).join('、') + (uniqNos.length > 3 ? `等 ${uniqNos.length} 项` : '');
 }
-function partyPaymentCreate(ctx) {
+function partyPaymentCreate(ctx, transaction=tx) {
   const b = ctx.body, type = b.partyType === 'supplier' ? 'supplier' : 'customer';
   const col = type === 'supplier' ? 'suppliers' : 'customers';
   const party = getParty(col, str(b.partyId, 64)) || fail((type === 'supplier' ? '供应商' : '客户') + '不存在', 404);
@@ -4842,7 +4842,7 @@ function partyPaymentCreate(ctx) {
   const storeId = order ? (order.storeId || order.wh || defaultStoreFor(ctx)) : (str(b.storeId, 64) || defaultStoreFor(ctx));
   if (storeId) assertStoreAllowed(ctx, storeId, '往来收付款');
   const acct = pickAccount(b);
-  return tx(() => {
+  return transaction(() => {
     const nowIso = new Date().toISOString();
     const openLabel = type === 'supplier' ? '期初应付' : '期初应收';
     const advanceCat = type === 'supplier' ? '供应商预付款' : '客户预收款';
@@ -11270,7 +11270,10 @@ function visibleData(ctx) {
           if (!checkLandedCostAdjustmentAccess(ctx,o,receipts,a)) continue;
           const fee=a.receiptFreight;
           const common={no:a.no,reference:fee.reference,currency:fee.currency,seq:a.postingSeq};
-          entries.push({...common,date:a.date,cents:a.isReversal?-fee.shareOriginalCents:fee.shareOriginalCents});
+          entries.push({...common,date:a.date,
+            ...(!a.isReversal && !a.reversedById ? {bill:{id:a.id,groupId:fee.groupId,totalCents:fee.totalCents,
+              paid:!!a.paymentId,previousId:a.lastSettlementId||'',settlementDate:a.settlementDate||''}}:{}),
+            cents:a.isReversal?-fee.shareOriginalCents:fee.shareOriginalCents});
           for (const payment of a.freightPayments||[]) {
             entries.push({...common,date:payment.date,seq:payment.seq||a.postingSeq,payment:true,cents:payment.refund?fee.shareOriginalCents:-fee.shareOriginalCents});
           }
@@ -31060,7 +31063,7 @@ function settleReceiptFreight(ctx, rec, b) {
     const f={id:index?uid():id,type:refund?'income':'expense',date:b.date,category:refund?'采购运费退款':'采购运费付款',
       ref:rec.no,account:account.id,method:account.kind,storeId:x.storeId,operator:ctx.user.name,
       amount:cents/100,currency:fee.currency,exchangeRate:fee.rate,customExchangeRate:true,baseCents:x.base,
-      note:fee.carrierName+' · '+fee.reference,freightSettlement:{groupId:fee.groupId,carrierId:fee.carrierId,payee:fee.payee,
+      note:[fee.carrierName,fee.reference,b.transferId && str(b.note,160),b.transferId].filter(Boolean).join(' · '),freightSettlement:{groupId:fee.groupId,carrierId:fee.carrierId,payee:fee.payee,
         operationId:id,phpCents:fee.phpTotalCents==null?null:x.php,refundOf:rec.paymentId||'',adjustmentIds:x.ids}};
     put('finance',f);
     payments.push(f.id);
@@ -31078,6 +31081,45 @@ function settleReceiptFreight(ctx, rec, b) {
   }
   return {id,payments};
 }
+// A bank line may match multiple flows. Reuse the ordinary order payment and
+// whole freight settlement sources, never create an extra payment for the sum.
+route('POST','/api/party-payments/with-freight',ctx=>{
+  if (!ctx.perms.has('purchase') || !seesCost(ctx.perms)) fail('需要采购和成本权限',403);
+  const b=ctx.body||{};
+  const {partyId,account,date,orders,bills}=b;
+  if (!isDate(date) || date>today() || !str(account,64)) fail('请选择付款或退款、日期及资金账户');
+  if (!Array.isArray(orders) || !Array.isArray(bills) || !bills.length ||
+      new Set(orders.map(x=>x.orderId)).size!==orders.length) fail('请核对付款明细');
+  return gap.request(ctx,'supplier-freight-payment',()=>{
+    const transferId=uid(),financeIds=[],seen=new Set();
+    const note=[str(b.note,160),transferId].filter(Boolean).join(' · ');
+    let total=0;
+    for(const line of orders) {
+      const o=get('purchases',str(line.orderId,64));
+      if (!o || o.supplierId!==partyId || (o.currency||FX.kind(fxSettings(),'purchase',o))!=='CNY' ||
+          ['待审核','已驳回','已作废'].includes(o.status)) fail('请核对付款明细',409);
+      const cents=gap.money.cents(line.amount);
+      if (cents<=0 || cents!==gap.money.cents(orderTotal(o))-gap.money.cents(o.paid||0))
+        fail('货款余额已变化，请刷新后核对',409);
+      const pp=partyPaymentCreate({...ctx,body:{partyId,partyType:'supplier',account,date,
+        orderId:o.id,amount:cents/100,note}},work=>work());
+      financeIds.push(pp.financeId);
+      total+=cents;
+    }
+    for(const line of bills) {
+      const rec=get('landedCostAdjustments',str(line.id,64)),fee=rec?.receiptFreight;
+      if (fee?.payee!=='supplier' || fee.carrierId!==partyId || fee.currency!=='CNY' ||
+          seen.has(fee.groupId) || gap.money.cents(line.amount)!==fee.totalCents) fail('请核对付款明细',409);
+      seen.add(fee.groupId);
+      const result=settleReceiptFreight(ctx,rec,{account,date,action:'pay',previousId:line.previousId,transferId,note:b.note});
+      financeIds.push(...result.payments);
+      total+=fee.totalCents;
+    }
+    if (financeIds.length>100 || !Number.isSafeInteger(total) || total!==gap.money.cents(b.amount))
+      fail('请核对付款明细');
+    return {transferId,financeIds,amount:total/100};
+  });
+},{perm:'finance'});
 route('POST','/api/receipt-freight/:id/settle',ctx=>tx(()=>settleReceiptFreight(ctx,
   get('landedCostAdjustments',ctx.params.id)||fail('调整单不存在',404),ctx.body||{})),{perm:'purchase'});
 // Split once across all receipt lines, then post each receipt in the same transaction.
@@ -31112,7 +31154,7 @@ function postReceiptFreight(ctx, b) {
     assertLandedCostAdjustmentAccess(ctx,po,[d],null,'入库单');
     if (payee==='supplier') {
       if (po.supplierId!==carrier.id) fail('供应商运费只能分摊至同一供应商的采购单');
-      if (currency!=='CNY' || (po.currency||'CNY')!==currency) fail('供应商运费须使用采购核算币种 CNY');
+      if (currency!=='CNY' || (po.currency||FX.kind(settings,'purchase',po))!==currency) fail('供应商运费须使用采购核算币种 CNY');
     } else if (totalCents && po.supplierId===carrier.id && !b.payee) fail('请选择费用性质');
     if (method === 'amount' && (po.currency || 'CNY') !== 'CNY') fail('外币采购请按数量分摊人民币费用');
     const weights = d.items.filter(it=>it.qty>1e-8).map(it=>{

@@ -21499,6 +21499,17 @@ function freightStatus(o) {
 }
 function freightText(key) {
   const labels = {
+    "goods":"订单货款待付",
+    "choose":"请选择货款、运费或预付",
+    "payGuide":"货款与补录运费分别核销。合并转账请勾选订单与整条运费，使用下方日期和资金账户。",
+    "allocation":"按明细分别记流水。银行对账时请合选对应流水。",
+    "advance":"此款将记为预付，不核销货款或运费。确认继续？",
+    "openingSeparate":"期初款请与运费分开核销",
+    "incomplete":"请在可查看完整账单的门店结算",
+    "limits":"运费结算说明",
+    "policy":"运费全额计入成本，不抵扣进项税，按整条账单行付款和退款。供应商运费仅支持人民币，第三方支持已配置外币。",
+    "checkPayment":"请核对日期和资金账户",
+    "refunded":"运费已退款",
     "carrierCost": "新增第三方运费",
     "title": "入库补录运费",
     "supplierCost": "供应商补收运费",
@@ -21559,7 +21570,7 @@ function freightFields(po) {
     ${can('finance')?`<label class="field"><span>${freightText('account')}</span><select id="rfAccount">${freightAccounts()}</select></label>`:''}
     <label id="rfExtraLabel" hidden><input type="checkbox" id="rfExtra"> ${freightText('additional')}</label>
     <label><input type="checkbox" id="rfTax"> ${freightText('tax')}</label>
-    <p class="sub-t">${freightText('hint')}</p></div>`;
+    <p class="sub-t">${freightText('hint')} ${freightText('policy')}</p></div>`;
 }
 function bindFreightFields() {
   const selector=$('#rfPayee');
@@ -21805,11 +21816,17 @@ function pageOrders(base) {
   ], bulk:{label:C.title, remove:id => `/api/orders/${kind}/${id}`,actions:typeof uxOrderBatchActions==='function'?uxOrderBatchActions(kind):[]}, exp:{name:C.title, cols:[['单号', o => { const pb = poBatchOf(o); return o.no + (pb ? '-' + pb.code : ''); }], ...(kind === 'purchase' ? [['采购批次', o => { const pb = poBatchOf(o); return pb ? `${pb.code} ${pb.name} (${pb.shipMode || ''})` : ''; }], ['运输方式/在途汇总', o => poShipModeText(o)], ['供应商批号', o => o.supplierBatch || '']] : []), [C.partyLabel, o => partyName(kind, o)], ['日期', o => o.date], ['金额', o => orderTotal(o).toFixed(2)], ...(showGp ? [['销售成本', o => orderCost(o).toFixed(2)], ['毛利', o => orderGp(o).toFixed(2)], ['毛利率%', o => orderGpRate(o).toFixed(1)]] : []), ['已' + C.payWord, o => o[C.paidKey] || 0], ['状态', o => orderDisplayStatus(kind, o)], ['备注', o => o.remark], ...(ret ? [['退货原因',o=>(o.items||[]).map(i=>i.returnReason?.reasonName||'历史未记录').join('、')],['原因说明',o=>(o.items||[]).map(i=>i.returnReason?.reasonNote||'').join('；')]] : [])]}});
 }
 /* ---------- 收款 / 付款记录：单据上登记的每一笔收付款（含退货单退款），按往来单位、账户、月份查询，可导出、打印收付款单 ---------- */
-const PAY_CATS = {sales:[['销售收款', '收款'], ['销售定金', '定金'], ['销售退款', '退款']], purchase:[['采购付款', '付款'], ['采购退款', '退款']]};
+const PAY_CATS = {sales:[['销售收款', '收款'], ['销售定金', '定金'], ['销售退款', '退款']], purchase:[['采购付款', '付款'], ['采购退款', '退款'], ['采购运费付款','采购运费付款'], ['采购运费退款','采购运费退款']]};
 function payRows(base) {
   const cats = PAY_CATS[base], byNo = new Map();
   [base, base + 'Return'].forEach(k => db[ORD[k].db].forEach(o => byNo.set(o.no, {k, o})));
-  return db.finance.filter(f => cats.some(c => c[0] === f.category)).map(f => {
+  return db.finance.filter(f => cats.some(c => c[0] === f.category) &&
+    (!['采购运费付款','采购运费退款'].includes(f.category) || f.freightSettlement?.payee==='supplier')).map(f => {
+    if(base==='purchase' && f.freightSettlement?.payee==='supplier'){
+      const partyId=f.freightSettlement.carrierId;
+      return {f,base,word:f.category,sign:f.category.endsWith('退款')?-1:1,k:'',o:null,
+        partyId,party:partyById('suppliers',partyId)?.name||'-'};
+    }
     const x = byNo.get(f.ref), C = x && ORD[x.k];
     return {f, base, word:cats.find(c => c[0] === f.category)[1], sign:f.category.endsWith('退款') ? -1 : 1, k:x ? x.k : '', o:x ? x.o : null,
       partyId:x ? x.o[C.partyKey] : '', party:x ? partyName(x.k, x.o) : '-'};
@@ -22000,7 +22017,9 @@ function orderOps(kind, o) {
     }
     if (o.status === '已入库' && can('purchase')) m.push(tbtn('编辑', 'orderEdit', id));
   }
-  if (needPay) m.push(tbtn(C.payWord, 'pay', id));
+  if (kind==='purchase' && o.supplierFreightDueCents>0 && can('finance') && can('purchase') && canCost())
+    m.push(tbtn(C.payWord,'partyPayment','suppliers|'+o.supplierId));
+  else if (needPay) m.push(tbtn(C.payWord, 'pay', id));
   if (canRet) m.push(tbtn('退货', 'orderReturn', id));
   if (cancellable && !(o[C.paidKey] > 0) && can(kind.replace('Return', ''))) m.push(tbtn('作废', 'cancel', id, 'danger-text'));
   if (o.status === '已作废' && can(kind.replace('Return', ''))) m.push(tbtn('删除', 'orderDel', id, 'danger-text'));
@@ -24813,6 +24832,43 @@ function followupView(id) {
   };
 }
 
+// One bill may span receipts and orders. Only a complete visible bill can be settled.
+function supplierFreightBills(purchases,partyId) {
+  const groups=new Map();
+  for(const o of purchases||[]) {
+    if(partyId && o.supplierId!==partyId)continue;
+    for(const e of o.supplierFreightEntries||[]) {
+      const b=e.bill;
+      if(!b)continue;
+      if(!groups.has(b.groupId))groups.set(b.groupId,{...b,partyId:o.supplierId,date:e.date,
+        reference:e.reference,shares:new Map(),cents:0});
+      const row=groups.get(b.groupId);
+      row.shares.set(o.no,(row.shares.get(o.no)||0)+e.cents);
+      row.cents+=e.cents;
+    }
+  }
+  return [...groups.values()].map(b=>({...b,complete:b.cents===b.totalCents,
+    breakdown:[...b.shares].map(([no,cents])=>no+' '+(cents/100).toFixed(2)).join(' · ')}));
+}
+function supplierFreightPanel(bills,open) {
+  if(!bills.length)return '';
+  const due=bills.filter(b=>!b.paid).reduce((n,b)=>n+b.cents,0);
+  const goods=new Map();
+  for(const order of open){
+    const cur=currencyFor('purchase',order);
+    goods.set(cur,(goods.get(cur)||0)+unpaidOf('purchase',order));
+  }
+  const balances=[...goods].map(([cur,value])=>money(value,cur)).join(' / ')||money(0);
+  return `<div class="card mb" id="ppFreight"><div class="card-body">
+    <b>${freightText('goods')} · ${balances}　${freightText('supplierDue')} · ${money(due/100)}</b>
+    <p class="sub-t">${freightText('payGuide')}</p>
+    ${bills.map(b=>`<div class="line-head" style="flex-wrap:wrap;gap:8px">
+      <div style="flex:1;min-width:170px;overflow-wrap:anywhere"><b>${esc(b.reference)} · ${money(b.cents/100)}</b> · ${freightText(b.paid?'paid':'due')}
+      <div class="sub-t">${esc(b.breakdown)} · ${esc(b.settlementDate||b.date)}</div></div>
+      ${b.complete?`<button class="btn sm ${b.paid?'':'primary'}" data-bill-pay="${esc(b.id)}">${freightText(b.paid?'refund':'pay')}</button>`:freightText('incomplete')}</div>`).join('')}
+    <details><summary>${freightText('limits')}</summary><p>${freightText('policy')}</p></details>
+  </div></div>`;
+}
 function partyPaymentView(type, id) {
   const isC = type === 'customers', kind = isC ? 'sales' : 'purchase', C = ORD[kind], party = partyById(type, id);
   if (!party) return;
@@ -24832,7 +24888,10 @@ function partyPaymentView(type, id) {
   const repDueRes = isC && typeof repairDueByCurrency === 'function' ? repairDueByCurrency(id) : null;
   const defCur = isC ? salesCurrency() : 'CNY';
   const canOpenWriteoff = openRem > 0.001 && !openCurInfo.ambiguous;
-  const mergeCount = open.length + (canOpenWriteoff ? 1 : 0);
+  const freightBills=!isC && can('purchase') && can('finance') && canCost()?supplierFreightBills(db.purchases,id):[];
+  const hasFreightDue=freightBills.some(b=>!b.paid);
+  const dueBills=freightBills.filter(b=>!b.paid && b.complete);
+  const mergeCount = dueBills.length + open.length + (canOpenWriteoff ? 1 : 0);
   openModal(`${modalHead((isC ? '客户收款' : '供应商付款') + ' · ' + esc(party.name))}<div class="m-body">
     <div class="grid mb" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px">
       <div class="card kpi" style="flex-direction:column;align-items:flex-start;gap:4px"><label>当前${isC ? '应收' : '应付'}${dueRes.isMultiCurrency ? '（按原币）' : ''}</label><div class="v" style="white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.3;font-size:${dueRes.isMultiCurrency || dueRes.ambiguous?.length ? '15px' : '20px'}">${formatMultiCurrencyDue(dueRes, { defaultCur: defCur, html: true })}</div></div>
@@ -24842,18 +24901,20 @@ function partyPaymentView(type, id) {
       ${gEntries.length ? `<div class="card kpi" style="flex-direction:column;align-items:flex-start;gap:4px"><label>其中粮食待结</label><div class="v" style="white-space:normal;font-size:20px">${money(gDue)}</div></div>` : ''}
       ${repDueRes && repDueRes.entries.length ? `<div class="card kpi" style="flex-direction:column;align-items:flex-start;gap:4px"><label>其中维修待结</label><div class="v" style="white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.3;font-size:${repDueRes.isMultiCurrency ? '15px' : '20px'}">${formatMultiCurrencyDue(repDueRes, { defaultCur: 'CNY', html: true })}</div></div>` : ''}
     </div>
-    ${openCurInfo.ambiguous ? `<div class="note orange" style="margin-bottom:12px">该客户历史期初余额（${openBal.toFixed(2)}）未明确币种，且系统曾启用/切换外币；为避免误算，暂不可核销期初，请先编辑客户档案确认「期初币种」。</div>` : ''}
+    ${freightBills.length?supplierFreightPanel(freightBills,open):""}
+    ${openCurInfo.ambiguous ? `<div class="note orange"  style="margin-bottom:12px">该客户历史期初余额（${openBal.toFixed(2)}）未明确币种，且系统曾启用/切换外币；为避免误算，暂不可核销期初，请先编辑客户档案确认「期初币种」。</div>` : ''}
     <div class="card" style="margin-bottom:14px"><div class="card-head" style="flex-wrap:wrap;gap:6px"><h3>登记${isC ? '收款' : '付款'}</h3><span class="sub-t">可指定${openLabel}或订单核销；不关联则记为未核销${advLabel}</span></div><div class="card-body"><div class="form-grid">
       <label class="field"><span>日期</span><input type="date" id="ppDate" value="${today()}" max="${today()}"></label>
       <label class="field"><span>金额 <i>*</i></span><input id="ppAmount" type="number" min="0.01" step="0.01" placeholder="0.00"></label>
       <label class="field"><span>资金账户</span><select id="ppAccount">${acctOpts().map(([v,l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('')}</select></label>
-      <label class="field span2"><span>核销目标（选填）</span><select id="ppOrder"><option value="">不关联，记未核销往来款</option>${openRem > 0.001 ? `<option value="__opening__" ${openCurInfo.ambiguous ? 'disabled' : ''}>${openLabel} · 待${C.payWord} ${openCurInfo.ambiguous ? openRem.toFixed(2) : money(openRem, openCur)}${openCurInfo.ambiguous ? '（需先确认期初币种）' : ''}</option>` : ''}${open.map(o => `<option value="${o.id}">${o.no} · ${o.date} · 待${C.payWord} ${money(unpaidOf(kind, o), o.currency || (isC ? salesCurrency() : 'CNY'))}</option>`).join('')}</select></label>
+      <label class="field span2"><span>核销目标（选填）</span><select id="ppOrder">${hasFreightDue?`<option value="__choose__">${freightText('choose')}</option>`:''}<option value="">不关联，记未核销往来款</option>${openRem > 0.001 ? `<option value="__opening__" ${openCurInfo.ambiguous ? 'disabled' : ''}>${openLabel} · 待${C.payWord} ${openCurInfo.ambiguous ? openRem.toFixed(2) : money(openRem, openCur)}${openCurInfo.ambiguous ? '（需先确认期初币种）' : ''}</option>` : ''}${dueBills.map(b=>`<option value="fee:${esc(b.id)}">${freightText('supplierCost')} · ${esc(b.reference)} · ${money(b.totalCents/100)}</option>`).join('')}${open.map(o => `<option value="${o.id}">${dueBills.length?freightText('goods')+' · ':''}${esc(o.no)} · ${o.date} · 待${C.payWord} ${money(unpaidOf(kind, o), o.currency || (isC ? salesCurrency() : 'CNY'))}</option>`).join('')}</select></label>
       <div class="field span2" id="ppExcessWrap" style="display:none"><label class="chk" style="align-items:flex-start"><input type="checkbox" id="ppAllowExcess"> <span>超出部分留作未核销${advLabel}（当前${openLabel}最多可核销 <b>${openCurInfo.ambiguous ? openRem.toFixed(2) : money(openRem, openCur)}</b>）</span></label></div>
       <label class="field span2"><span>备注</span><input id="ppNote" maxlength="200" placeholder="例如：微信转账、银行回单号"></label>
     </div><div style="margin-top:10px;text-align:right"><button class="btn primary" id="ppAdd">${ic('check')}登记${isC ? '收款' : '付款'}</button></div></div></div>
     ${mergeCount > 1 ? `<div class="card" style="margin-bottom:14px"><div class="card-head" style="flex-wrap:wrap;gap:6px"><h3>合并${isC ? '收款' : '付款'}</h3><span class="sub-t">可组合勾选${openLabel}与多张未结清订单，一次${isC ? '收款' : '付款'}分摊核销</span></div><div class="card-body">
       <div style="display:flex;flex-direction:column;gap:6px;max-height:220px;overflow:auto" id="ppOpenList">
         ${canOpenWriteoff ? `<label class="chk"><input type="checkbox" class="ppck" value="__opening__" data-due="${openRem}"> <b>${openLabel}</b> · 待${C.payWord} ${money(openRem, openCur)}</label>` : ''}
+        ${dueBills.map(b=>`<label class="chk"><input type="checkbox" class="ppck" value="fee:${esc(b.id)}" data-due="${b.totalCents/100}"> ${freightText('supplierCost')} · ${esc(b.reference)} · ${money(b.totalCents/100)} · ${esc(b.breakdown)}</label>`).join('')}
         ${open.map(o => `<label class="chk"><input type="checkbox" class="ppck" value="${o.id}" data-due="${unpaidOf(kind, o)}"> ${esc(o.no)} · ${esc(o.date)} · 待${C.payWord} ${money(unpaidOf(kind, o), o.currency || (isC ? salesCurrency() : 'CNY'))}</label>`).join('')}
       </div>
       <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;gap:10px;flex-wrap:wrap">
@@ -24877,14 +24938,49 @@ function partyPaymentView(type, id) {
       ${gEntries.map(e => `<tr><td><a class="link" data-act="grainView" data-id="${esc(e.id)}">${esc(e.no)}</a></td><td>${esc(e.date)}</td><td>${badge(e.role, 'blue plain')}</td><td class="num">${money(e.amount)}</td><td class="num pos">${money(e.paid)}</td><td class="num">${e.unpaid > 0.001 ? `<b class="neg">${money(e.unpaid)}</b>` : '<span class="pos">已结清</span>'}</td><td><div class="ops">${e.doc.status === '正常' && can('grain.pay') && e.unpaid > 0.001 ? tbtn(isC ? '收款入账' : '登记预付款', 'grainPay', e.id, 'primary') : ''}${tbtn('查看', 'grainView', e.id)}</div></td></tr>`).join('')}
       </tbody></table></div>` : ''}
   </div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`, 'lg');
+  const settleBills=async (selected,goods=[],refund=false)=>{
+    const date=$('#ppDate').value,account=$('#ppAccount').value;
+    if(goods.some(o=>o.currency && o.currency!=='CNY'))return toast(freightText('policy'),'error');
+    const orders=goods.map(o=>({orderId:o.id,amount:unpaidOf(kind,o)}));
+    const bills=selected.map(b=>({id:b.id,amount:b.totalCents/100,previousId:b.previousId}));
+    const amount=[...orders,...bills].reduce((n,x)=>n+Math.round(x.amount*100),0)/100;
+    if(!date || date>today() || !account)return toast(freightText('checkPayment'),'error');
+    const details=[...goods.map((o,i)=>o.no+' · '+money(orders[i].amount)),
+      ...selected.map(b=>b.reference+' · '+money(b.totalCents/100)+' ('+b.breakdown+')')];
+    if(!confirm([party.name,date,$('#ppAccount').selectedOptions[0].text,...details,
+        freightText(refund?'refund':'pay')+' · '+money(amount),freightText('allocation')].join('\n')))return;
+    const buttons=$$('#modal [data-bill-pay],#ppAdd,#ppMerge');
+    buttons.forEach(btn=>btn.disabled=true);
+    try {
+      if(refund)await api('POST','/api/receipt-freight/'+bills[0].id+'/settle',{action:'refund',account,date,previousId:bills[0].previousId});
+      else await api('POST','/api/party-payments/with-freight',{partyId:id,orders,bills,amount,account,date,
+        note:$('#ppNote').value.trim(),idempotencyKey:safeUUID()});
+      await reload();render();partyPaymentView(type,id);
+      toast((refund?freightText('refunded'):'付款已登记')+' · '+money(amount));
+    } catch(e){toast(e.message,'error');buttons.forEach(btn=>btn.disabled=false);}
+  };
+  document.querySelectorAll('#modal [data-bill-pay]').forEach(btn=>btn.onclick=()=>{
+    const bill=freightBills.find(b=>b.id===btn.dataset.billPay);
+    return settleBills([bill],[],bill.paid);
+  });
   const syncExcessVis = () => {
     const isOp = $('#ppOrder')?.value === '__opening__';
     if ($('#ppExcessWrap')) $('#ppExcessWrap').style.display = isOp ? '' : 'none';
   };
   syncExcessVis();
-  $('#ppOrder').onchange = syncExcessVis;
+  $('#ppOrder').onchange = ()=>{
+    syncExcessVis();
+    if(!dueBills.length)return;
+    const target=$('#ppOrder').value,bill=dueBills.find(b=>'fee:'+b.id===target);
+    const order=open.find(o=>o.id===target);
+    $('#ppAmount').readOnly=!!bill;
+    $('#ppAmount').value=bill?(bill.totalCents/100).toFixed(2):order?unpaidOf(kind,order).toFixed(2):'';
+  };
   $('#ppAdd').onclick = async () => {
     const targetVal = $('#ppOrder').value;
+    if(targetVal==='__choose__')return toast(freightText('choose'),'error');
+    const bill=dueBills.find(b=>'fee:'+b.id===targetVal);
+    if(bill)return settleBills([bill]);
     const isOp = targetVal === '__opening__';
     const body = {
       partyType: isC ? 'customer' : 'supplier', partyId: id,
@@ -24894,9 +24990,19 @@ function partyPaymentView(type, id) {
       note: $('#ppNote').value.trim(),
     };
     if (!(body.amount > 0)) return toast('请填写金额', 'error');
+    if(hasFreightDue){
+      const order=open.find(o=>o.id===targetVal);
+      if(!targetVal && !confirm(freightText('advance')))return;
+      if(order && body.amount>unpaidOf(kind,order)){
+        const related=dueBills.filter(b=>b.shares.has(order.no));
+        const cents=Math.round(unpaidOf(kind,order)*100)+related.reduce((n,b)=>n+b.totalCents,0);
+        if(related.length && Math.round(body.amount*100)===cents)return settleBills(related,[order]);
+        return toast(freightText('payGuide'),'error');
+      }
+    }
     try {
       const r = await api('POST', '/api/party-payments', body);
-      await reload(); partyPaymentView(type, id);
+      await reload(); if(freightBills.length)render(); partyPaymentView(type, id);
       const glWarn = Array.isArray(r?.glWarnings) && r.glWarnings.length ? '（总账提示：' + r.glWarnings[0] + '）' : '';
       toast((isC ? '收款已登记' : '付款已登记') + (r?.excessAdvance > 0.001 ? `，已核销${openLabel} ${money(r.openingApplied, openCur)}，留作${advLabel} ${money(r.excessAdvance, openCur)}` : '') + glWarn, glWarn ? 'info' : 'ok');
     } catch (e) { toast(e.message, 'error'); }
@@ -24929,7 +25035,15 @@ function partyPaymentView(type, id) {
   const updSel = () => {
     const cks = [...document.querySelectorAll('.ppck')].filter(x => x.checked);
     if ($('#ppSelN')) $('#ppSelN').textContent = cks.length;
-    if ($('#ppSelAmt')) $('#ppSelAmt').textContent = money(sum(cks, x => +x.dataset.due));
+    if ($('#ppSelAmt')) {
+      const totals=new Map();
+      for(const ck of cks){
+        const order=open.find(o=>o.id===ck.value);
+        const cur=order?(order.currency||defCur):ck.value==='__opening__'?openCur:'CNY';
+        totals.set(cur,(totals.get(cur)||0)+Number(ck.dataset.due));
+      }
+      $('#ppSelAmt').textContent=[...totals].map(([cur,n])=>money(n,cur)).join(' / ')||money(0);
+    }
   };
   document.querySelectorAll('.ppck').forEach(c => c.onchange = updSel);
   if ($('#ppSelAll')) $('#ppSelAll').onclick = () => {
@@ -24941,6 +25055,11 @@ function partyPaymentView(type, id) {
     if (vals.length < 2) return toast('至少勾选两项（期初或订单）', 'error');
     const includeOpening = vals.includes('__opening__');
     const picked = vals.filter(v => v !== '__opening__').map(oid => open.find(o => o.id === oid)).filter(Boolean);
+    const selected=dueBills.filter(b=>vals.includes('fee:'+b.id));
+    if(selected.length){
+      if(includeOpening)return toast(freightText('openingSeparate'),'error');
+      return settleBills(selected,picked);
+    }
     uxAllocationForm(type, id, kind, picked, { includeOpening, openRem, openLabel, openCur });
   };
 }
@@ -29299,22 +29418,25 @@ function pageFinance() {
     const rk = kind + 'Return', R = ORD[rk];
     const repairRows = kind === 'sales' ? (db.repairOrders || []).filter(o => repairUnpaid(o) > 0.001).map(o => ({ o, k: 'repair' })) : [];
     const openingRows = (db[C.party] || []).filter(p => partyOpeningWritableRemaining(kind, p.id) > 0.001).map(p => { const ci = partyOpeningCurrencyInfo(kind, p); return { o: { id: p.id, no: kind === 'sales' ? '期初应收' : '期初应付', date: p.createdAt || '', partyName: p.name, totalAmount: +p.openingBalance || 0, paid: partyOpeningApplied(kind, p.id), unpaid: partyOpeningWritableRemaining(kind, p.id), currency: ci.currency, openCurAmbiguous: !!ci.ambiguous }, k: 'opening' }; });
-    const rowParty = r => r.k === 'opening' ? r.o.partyName : (r.k === 'repair' ? (r.o.customerName || '散客') : partyName(r.k, r.o));
-    const rowTotal = r => (r.k === 'repair' || r.k === 'opening') ? (+r.o.totalAmount || 0) : orderTotal(r.o);
-    const rowPaid = r => (r.k === 'repair' || r.k === 'opening') ? (+r.o.paid || 0) : (r.o[ORD[r.k].paidKey] || 0);
-    const rowUnpaid = r => r.k === 'opening' ? (+r.o.unpaid || 0) : (r.k === 'repair' ? repairUnpaid(r.o) : unpaidOf(r.k, r.o));
-    const rowCur = r => r.k === 'opening' ? (r.o.openCurAmbiguous ? '' : (r.o.currency || (kind === 'sales' ? salesCurrency() : 'CNY'))) : r.k === 'repair' ? (r.o.currency || 'CNY') : currencyFor(r.k, r.o);
+    const freightRows=kind==='purchase' && can('purchase') && canCost()?supplierFreightBills(db.purchases).filter(b=>!b.paid).map(b=>({
+      k:'freight',o:{...b,no:b.reference,partyName:partyById('suppliers',b.partyId)?.name||'',totalAmount:b.cents/100,unpaid:b.cents/100}
+    })):[];
+    const rowParty = r => ['opening','freight'].includes(r.k) ? r.o.partyName : (r.k === 'repair' ? (r.o.customerName || '散客') : partyName(r.k, r.o));
+    const rowTotal = r => (['repair','opening','freight'].includes(r.k)) ? (+r.o.totalAmount || 0) : orderTotal(r.o);
+    const rowPaid = r => (['repair','opening','freight'].includes(r.k)) ? (+r.o.paid || 0) : (r.o[ORD[r.k].paidKey] || 0);
+    const rowUnpaid = r => ['opening','freight'].includes(r.k) ? (+r.o.unpaid || 0) : (r.k === 'repair' ? repairUnpaid(r.o) : unpaidOf(r.k, r.o));
+    const rowCur = r => ['opening','freight'].includes(r.k) ? (r.o.openCurAmbiguous ? '' : (r.o.currency || (kind === 'sales' ? salesCurrency() : 'CNY'))) : r.k === 'repair' ? (r.o.currency || 'CNY') : currencyFor(r.k, r.o);
     const fmtRowMoney = (r, v) => (r.k === 'opening' && r.o.openCurAmbiguous) ? `<span style="color:#b45309">${(+v || 0).toFixed(2)}（待确认币种）</span>` : money(v, rowCur(r));
-    mountList(key, {rows:() => [...openingRows, ...db[C.db].filter(o => o.status !== '已作废' && unpaidOf(kind, o) > 0.001).map(o => ({o, k:kind})), ...db[R.db].filter(o => o.status !== '已作废' && unpaidOf(rk, o) > 0.001).map(o => ({o, k:rk})), ...repairRows],
-      search:r => r.o.no + rowParty(r), empty:'全部结清 🎉', columns:[
-      {t:'单号', r:r => r.k === 'opening' ? `${badge(esc(r.o.no), 'purple plain')}${r.o.openCurAmbiguous ? ' ' + badge('待确认币种', 'orange plain') : ''}` : r.k === 'repair' ? `<a class="link" data-act="repairView" data-id="${r.o.id}">${esc(r.o.no)}</a> ${badge('维修', 'blue plain')}` : `<a class="link" data-act="orderView" data-id="${r.k}|${r.o.id}">${r.o.no}</a>${r.k === rk ? ' ' + badge('退货', 'orange plain') : ''}`},
+    mountList(key, {rows:() => [...freightRows,...openingRows, ...db[C.db].filter(o => o.status !== '已作废' && unpaidOf(kind, o) > 0.001).map(o => ({o, k:kind})), ...db[R.db].filter(o => o.status !== '已作废' && unpaidOf(rk, o) > 0.001).map(o => ({o, k:rk})), ...repairRows],
+      search:r => r.o.no + rowParty(r)+(r.o.breakdown||''), empty:'全部结清 🎉', columns:[
+      {t:'单号', r:r => r.k==='freight'?`<b>${esc(r.o.no)}</b> · ${freightText('supplierCost')}<div class="sub-t">${esc(r.o.breakdown)}</div>` : ['opening','freight'].includes(r.k) ? `${badge(esc(r.o.no), 'purple plain')}${r.o.openCurAmbiguous ? ' ' + badge('待确认币种', 'orange plain') : ''}` : r.k === 'repair' ? `<a class="link" data-act="repairView" data-id="${r.o.id}">${esc(r.o.no)}</a> ${badge('维修', 'blue plain')}` : `<a class="link" data-act="orderView" data-id="${r.k}|${r.o.id}">${r.o.no}</a>${r.k === rk ? ' ' + badge('退货', 'orange plain') : ''}`},
       {t:C.partyLabel, r:r => esc(rowParty(r))},
       {t:'单据日期', r:r => r.o.date || '-', s:r => r.o.date || ''},
       {t:'单据金额', cls:'num', r:r => fmtRowMoney(r, rowTotal(r))},
       {t:'已结', cls:'num', r:r => fmtRowMoney(r, rowPaid(r))},
       {t:'未' + C.payWord, cls:'num', r:r => r.k === rk ? `<b class="pos">-${money(rowUnpaid(r), rowCur(r))}</b>` : `<b class="neg">${fmtRowMoney(r, rowUnpaid(r))}</b>`, s:r => (r.k === rk ? -1 : 1) * rowUnpaid(r)},
       {t:'账龄', r:r => { if (r.k === 'opening') return badge('期初', 'purple plain'); const d = daysBetween(r.o.date, today()); return badge(d + ' 天', d > 60 ? 'red' : d > 30 ? 'orange' : 'green'); }, s:r => r.o.date || ''},
-      {t:'操作', r:r => r.k === 'opening' ? `<div class="ops">${tbtn(C.payWord, 'partyPayment', `${C.party}|${r.o.id}`, 'primary')}</div>` : r.k === 'repair' ? `<div class="ops">${tbtn('收款', 'repairPay', r.o.id, 'primary')}${tbtn('查看', 'repairView', r.o.id)}</div>` : `<div class="ops">${tbtn(ORD[r.k].payWord, 'pay', r.k + '|' + r.o.id, 'primary')}${r.k === rk && r.o.srcId && byId(db[C.db], r.o.srcId) && unpaidOf(kind, byId(db[C.db], r.o.srcId)) > 0.001 ? tbtn('冲抵', 'offset', r.k + '|' + r.o.id) : ''}</div>`}
+      {t:'操作', r:r => r.k==='freight'?tbtn(C.payWord,'partyPayment','suppliers|'+r.o.partyId,'primary'):r.k==='purchase' && r.o.supplierFreightDueCents && can('purchase') && canCost()?tbtn(C.payWord,'partyPayment','suppliers|'+r.o.supplierId,'primary'): ['opening','freight'].includes(r.k) ? `<div class="ops">${tbtn(C.payWord, 'partyPayment', `${C.party}|${r.o.id}`, 'primary')}</div>` : r.k === 'repair' ? `<div class="ops">${tbtn('收款', 'repairPay', r.o.id, 'primary')}${tbtn('查看', 'repairView', r.o.id)}</div>` : `<div class="ops">${tbtn(ORD[r.k].payWord, 'pay', r.k + '|' + r.o.id, 'primary')}${r.k === rk && r.o.srcId && byId(db[C.db], r.o.srcId) && unpaidOf(kind, byId(db[C.db], r.o.srcId)) > 0.001 ? tbtn('冲抵', 'offset', r.k + '|' + r.o.id) : ''}</div>`}
     ]});
   } else if (ui.finTab === 'inv') {
     const invs = db.invoices || [];
