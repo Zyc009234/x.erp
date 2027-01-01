@@ -639,3 +639,88 @@ test('I8 (Dot P2 #5): Legacy Windows thin client serves /vendor/contract-vars.js
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('I9 (Round 4 P2): Demo accounting scope notes are state-independent, demo-only, translated in 4 langs, and formal ledger has zero demo leakage', async () => {
+  const { createRequire } = await import('node:module');
+  const require = createRequire(import.meta.url);
+  const demoSeed = require(path.join(ROOT, 'src', 'demo-seed.js'));
+  const createI18n = require(path.join(ROOT, 'src', 'vendor', 'i18n.js'));
+  const indexHtml = fs.readFileSync(path.join(ROOT, 'src', 'index.html'), 'utf8');
+
+  // 1. Check demo-seed remarks & fixed-asset buyDate invariant
+  const todayStr = '2027-01-01';
+  const monthStart = '2027-01-01';
+  const ds = demoSeed.buildDemoDataset({ todayStr, adminUserId: 'u_admin', adminName: '管理员' });
+  const fa1 = ds.data.fixedAssets.find(a => a.id === 'demo_fa_1');
+  const rep2 = ds.data.repairOrders.find(r => r.id === 'demo_rep_2');
+  const grain2 = ds.data.grainDocs.find(g => g.id === 'demo_grain_2');
+  assert.ok(fa1 && rep2 && grain2);
+  assert.equal(fa1.buyDate, monthStart, 'demo_fa_1.buyDate must stay monthStart for audit-v216 compatibility');
+
+  const staleNums = /\b(560|180|2876|33000|3000)\b/;
+  for (const [label, rec] of [['demo_fa_1', fa1], ['demo_rep_2', rep2], ['demo_grain_2', grain2]]) {
+    assert.ok(rec.note && rec.remark, `${label} must set both note and remark`);
+    assert.equal(rec.note, rec.remark, `${label} note and remark must stay consistent`);
+    assert.doesNotMatch(rec.remark, staleNums, `${label} remark must not hardcode mutable amounts`);
+  }
+  assert.match(fa1.remark, /期初迁入的历史累计折旧/);
+  assert.match(fa1.remark, /不代表历史原始购置日期/);
+  assert.match(rep2.remark, /实际收款时确认收入/);
+  assert.match(rep2.remark, /1122/);
+  assert.match(grain2.remark, /实际收款时确认收入/);
+  assert.match(grain2.remark, /1122/);
+
+  // 2. Check strict demo-only guard in index.html
+  assert.match(indexHtml, /function isActiveDemoLedger\(\)/);
+  assert.match(indexHtml, /if \(!isActiveDemoLedger\(\)\) return '';/);
+  assert.match(indexHtml, /demoAccountingScopeNoteHtml\('assets', 'demoFaScopeNote'\)/);
+  assert.match(indexHtml, /demoAccountingScopeNoteHtml\('gl', 'demoGlScopeNote'\)/);
+  assert.match(indexHtml, /demoAccountingScopeNoteHtml\('biz', 'demoGrainScopeNote'\)/);
+  assert.match(indexHtml, /demoAccountingScopeNoteHtml\('biz', 'demoRepairScopeNote'\)/);
+  for (const bad of ['未收560', '未收180', '应收2876', '净值33000']) {
+    assert.equal(indexHtml.includes(bad), false, `index.html must not hardcode ${bad}`);
+  }
+
+  // 3. Check 4-language exact translations (even when demo business remarks are registered)
+  const scopeTexts = [
+    '示例账套口径说明',
+    '现行粮食销售与维修工单的自动入总账规则在实际收款时确认收入，经营未收款项仍真实列示于各自台账，不能与总账应收账款（1122）直接相加比较；此说明仅帮助理解当前示例账套，不构成新的通用会计政策，不改变现有核算引擎或正式账套默认行为。',
+    '现行粮食销售与维修工单的自动入总账规则在实际收款时确认收入，经营未收款项仍真实列示，不能与总账应收账款（1122）直接相加比较。',
+    '示例固定资产的既有累计折旧属于期初迁入的历史累计折旧，购置日期仅用于示例期初起算，不代表历史原始购置日期。',
+  ];
+  const catalogs = {
+    'zh-TW': JSON.parse(fs.readFileSync(path.join(ROOT, 'src', 'vendor', 'i18n-zh-TW.json'), 'utf8')),
+    en: JSON.parse(fs.readFileSync(path.join(ROOT, 'src', 'vendor', 'i18n-en.json'), 'utf8')),
+    es: JSON.parse(fs.readFileSync(path.join(ROOT, 'src', 'vendor', 'i18n-es.json'), 'utf8')),
+  };
+  const i18n = createI18n({ catalogs });
+  i18n.setBusinessValues([fa1.remark, rep2.remark, grain2.remark]);
+  for (const lang of ['zh-TW', 'en', 'es']) {
+    await i18n.setLanguage(lang);
+    for (const src of scopeTexts) {
+      const tr = i18n.text(src);
+      assert.ok(tr && tr.trim(), `${lang} missing translation for: ${src}`);
+      assert.notEqual(tr, src, `${lang} returned untranslated text for: ${src}`);
+      if (lang === 'en' || lang === 'es') {
+        assert.doesNotMatch(tr, /[\u4e00-\u9fff]/, `${lang} leaked Han characters in: ${tr}`);
+      }
+      if (lang === 'zh-TW') {
+        assert.doesNotMatch(tr, /[账说现销维规则实际经营项总应较构会变资产旧属迁历购仅]/, `zh-TW contains simplified chars: ${tr}`);
+      }
+    }
+  }
+  await i18n.setLanguage('zh-CN');
+  assert.equal(i18n.text(scopeTexts[0]), scopeTexts[0]);
+
+  // 4. Formal ledger has isDemo===false and zero demo_* records
+  const s = await startServer();
+  try {
+    const head = await ok(s.base, s.token, 'GET', '/api/data');
+    assert.equal(head.meta.demoLedger.isDemo, false);
+    assert.equal((head.data.fixedAssets || []).filter(a => String(a.id).startsWith('demo_')).length, 0);
+    assert.equal((head.data.repairOrders || []).filter(r => String(r.id).startsWith('demo_')).length, 0);
+    assert.equal((head.data.grainDocs || []).filter(g => String(g.id).startsWith('demo_')).length, 0);
+  } finally {
+    await s.stop();
+  }
+});
