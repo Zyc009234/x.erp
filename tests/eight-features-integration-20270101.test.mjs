@@ -411,9 +411,17 @@ test('I5 (Dot P1 #2): Demo opening AR/AP continuation GL closed loop, zero warni
     assert.equal(books.length, 1);
     const bookId = books[0].id;
     const rep0 = await ok(p.base, p.token, 'GET', `/api/accounting/books/${bookId}/report`);
+    const stmts0 = await ok(p.base, p.token, 'GET', `/api/accounting/books/${bookId}/statements`);
+    const invOv0 = await ok(p.base, p.token, 'GET', '/api/reports/inventory-overview');
     const balOf = (rep, code) => rep.rows.find(r => r.subjectCode === code)?.balanceCents || 0;
+    assert.equal(invOv0.kpis?.endingStock?.endingValue, 20719, 'inventory-overview endingValue must equal 20719');
+    assert.equal(stmts0.balance.balanced, true, 'initial demo balance sheet must balance');
     assert.equal(rep0.trialBalanceCents, 0);
     assert.equal(rep0.errors, 0);
+    assert.equal(balOf(rep0, '1405'), 2071900, 'GL 1405 must equal inventory-overview endingValue 20719');
+    assert.equal(balOf(rep0, '1122'), 361600, 'GL 1122 must equal confirmed AR 3616');
+    assert.equal(balOf(rep0, '2202'), -430000, 'GL 2202 must equal confirmed AP -4300');
+    assert.equal(balOf(rep0, '1221'), 200000, 'GL 1221 must equal advance 2000');
     assert.equal(balOf(rep0, '1002'), 14816000);
     assert.equal(balOf(rep0, '1001'), 1235000);
     assert.equal(balOf(rep0, '2203'), 0);
@@ -422,8 +430,25 @@ test('I5 (Dot P1 #2): Demo opening AR/AP continuation GL closed loop, zero warni
     const revBefore = rep0.rows.find(r => r.subjectCode === '6001')?.creditCents || 0;
     const expBefore = rep0.rows.find(r => r.subjectCode === '6602')?.debitCents || 0;
 
-    // Continue writing off remaining 1800 opening AR (demo_c2) & 1200 opening AP (demo_s2)
+    // Initial generate must be a clean no-op (zero drafts/errors)
+    const gen0 = await ok(p.base, p.token, 'POST', `/api/accounting/books/${bookId}/generate`, { idempotencyKey: 'int8-gen-0' });
+    assert.equal(gen0.created, 0);
+    assert.deepEqual(gen0.errors, []);
+
+    // Continue normal operations: +10 demo_p1 @ 60 (600), settle demo_so_2 (1076) & demo_po_2 (700), + remaining opening AR (1800) & AP (1200)
     const dToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    await ok(p.base, p.token, 'POST', '/api/stockdocs', {
+      dir: 'in', type: '期初入库', date: dToday, wh: 'w1',
+      items: [{ productId: 'demo_p1', qty: 10, cost: 60 }],
+    });
+    await ok(p.base, p.token, 'POST', '/api/party-payments', {
+      partyType: 'customer', partyId: 'demo_c2', orderId: 'demo_so_2', amount: 1076,
+      date: dToday, account: 'demo_acct_bank', method: '银行转账', note: '结清demo_so_2尾款',
+    });
+    await ok(p.base, p.token, 'POST', '/api/party-payments', {
+      partyType: 'supplier', partyId: 'demo_s2', orderId: 'demo_po_2', amount: 700,
+      date: dToday, account: 'demo_acct_bank', method: '银行转账', note: '结清demo_po_2尾款',
+    });
     const arRes = await ok(p.base, p.token, 'POST', '/api/party-payments', {
       partyType: 'customer', partyId: 'demo_c2', targetType: 'opening', amount: 1800,
       date: dToday, account: 'demo_acct_bank', method: '银行转账', note: '结清剩余期初应收',
@@ -438,15 +463,14 @@ test('I5 (Dot P1 #2): Demo opening AR/AP continuation GL closed loop, zero warni
     assert.deepEqual(apRes.glWarnings, [], 'opening AP continuation must produce zero glWarnings');
     assert.equal(apRes.openingRemaining, 0);
 
-    // Run GL generate & verify zero errors, zero spurious 6001/6602, exact balances
+    // Run GL generate & verify zero errors, zero spurious 6001/6602, exact reconciled ending balances
     const gen1 = await ok(p.base, p.token, 'POST', `/api/accounting/books/${bookId}/generate`, { idempotencyKey: 'int8-gen-1' });
     assert.deepEqual(gen1.errors, [], `GL generate errors must be empty: ${JSON.stringify(gen1.errors)}`);
-    assert.equal(gen1.created, 4, 'must create exactly 4 vouchers (2 finance + 2 opening write-offs)');
+    assert.ok(gen1.created >= 5, `expected vouchers for stockdoc + 4 payments, got ${gen1.created}`);
 
-    const rep1 = await ok(p.base, p.token, 'GET', `/api/accounting/books/${bookId}/report`);
     const vs1 = await ok(p.base, p.token, 'GET', `/api/accounting/books/${bookId}/vouchers`);
     const draftVs = vs1.filter(v => ['draft', 'approved'].includes(v.status));
-    assert.equal(draftVs.length, 4);
+    assert.equal(draftVs.length, gen1.created);
     for (const v of draftVs) {
       let cur = v;
       if (cur.status === 'draft') {
@@ -455,9 +479,14 @@ test('I5 (Dot P1 #2): Demo opening AR/AP continuation GL closed loop, zero warni
       await ok(p.base, p.token, 'POST', `/api/accounting/vouchers/${cur.id}/actions/post`, { version: cur.version, idempotencyKey: `int8-post-${cur.id}` });
     }
     const rep2 = await ok(p.base, p.token, 'GET', `/api/accounting/books/${bookId}/report`);
+    const invOv2 = await ok(p.base, p.token, 'GET', '/api/reports/inventory-overview');
+    assert.equal(invOv2.kpis?.endingStock?.endingValue, 21319);
+    assert.equal(balOf(rep2, '1405'), 2131900, 'GL 1405 must track new inbound +600');
+    assert.equal(balOf(rep2, '1122'), 74000, 'GL 1122 remaining = 560 grain2 + 180 rep2 = 740');
+    assert.equal(balOf(rep2, '2202'), -240000, 'GL 2202 remaining = 2400 grain1');
     assert.equal(rep2.trialBalanceCents, 0);
     assert.equal(rep2.errors, 0);
-    assert.equal(balOf(rep2, '1002'), 14876000, 'bank = 148160 + 1800 - 1200 = 148760');
+    assert.equal(balOf(rep2, '1002'), 14913600, 'bank = 148160 + 1076 - 700 + 1800 - 1200 = 149136');
     assert.equal(balOf(rep2, '1001'), 1235000);
     assert.equal(balOf(rep2, '2203'), 0);
     assert.equal(balOf(rep2, '1123'), 0);

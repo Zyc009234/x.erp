@@ -109,7 +109,7 @@ test('UX-05: mobile toolbar drawer CSS & helper are present and wired', () => {
   assert.ok(html.includes("uxEnhanceMobileToolbars();"));
   assert.ok(html.includes('.mob-filter-drawer'));
   assert.ok(html.includes('清空筛选'));
-  assert.ok(html.includes('.topbar{min-width:0;flex-wrap:nowrap;height:46px;min-height:46px'));
+  assert.ok(html.includes('.topbar{min-width:0;flex-wrap:wrap;height:auto;min-height:46px'));
 });
 
 test('UX-06: orderModal places product table above 3 collapsed details folds while keeping all IDs mounted', () => {

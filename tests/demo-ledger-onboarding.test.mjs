@@ -267,6 +267,10 @@ test('T1: Fresh portal install creates clean formal ledger + coherent reconciled
   assert.equal(glEnding('1002'), 148160, 'GL 1002 ending balance must match bank account');
   assert.equal(calcAcctBal('demo_acct_cash'), 12350, 'demo cash account balance must match');
   assert.equal(glEnding('1001'), 12350, 'GL 1001 ending balance must match cash account');
+  assert.equal(glEnding('1405'), 20719, 'GL 1405 inventory must equal exact 8-SKU ending value 20719');
+  assert.equal(glEnding('1122'), 3616, 'GL 1122 AR must equal confirmed AR 3616 (1800 open + 1076 so2 + 560 grain2 + 180 rep2)');
+  assert.equal(glEnding('2202'), -4300, 'GL 2202 AP must equal confirmed AP -4300 (1200 open + 700 po2 + 2400 grain1)');
+  assert.equal(glEnding('1221'), 2000, 'GL 1221 advance must equal demo_adv_1');
   assert.equal(glEnding('2203'), 0, 'GL 2203 preReceipt clearing must be 0');
   assert.equal(glEnding('1123'), 0, 'GL 1123 prepay clearing must be 0');
   assert.equal(glEnding('2241'), 0, 'GL 2241 otherPayable clearing must be 0');
@@ -653,7 +657,7 @@ test('R2: Demo ledger grain stockDocs, repair finance/GL parity, landed-cost lin
 
 test('Z 2027-01-01 00:17: cross-year & cross-month synthetic date matrix keeps repair/finance/GL aligned & balanced without clock changes', async () => {
   const { buildDemoDataset } = await import('../src/demo-seed.js');
-  for (const todayStr of ['2026-12-31', '2027-01-01', '2027-01-03', '2027-03-15']) {
+  for (const todayStr of ['2026-12-31', '2027-01-01', '2027-01-15', '2027-03-15', '2028-02-29']) {
     const ds = buildDemoDataset({ todayStr, adminUserId: 'u_admin', adminName: '管理员' });
     const d = ds.data || ds.cols || ds;
     const rep1 = d.repairOrders.find(x => x.id === 'demo_rep_1');
@@ -692,5 +696,27 @@ test('Z 2027-01-01 00:17: cross-year & cross-month synthetic date matrix keeps r
     };
     assert.equal(finBal('demo_acct_bank', bankOp), glBal('1002'), `${todayStr}: bank vs GL 1002`);
     assert.equal(finBal('demo_acct_cash', cashOp), glBal('1001'), `${todayStr}: cash vs GL 1001`);
+    // Sub-ledger vs GL opening cutoff invariants across month-end, month-start, mid-month & leap day
+    const book = d.glBooks[0];
+    const layerValCents = Math.round(d.costLayers.reduce((s, cl) => s + cl.qty * cl.unit, 0) * 100);
+    const prodAvgValCents = Math.round(d.products.reduce((s, p) => s + p.stock * p.cost, 0) * 100);
+    assert.equal(layerValCents, 2071900, `${todayStr}: costLayers === 20719`);
+    assert.equal(prodAvgValCents, 2071900, `${todayStr}: product AVG stock value === 20719`);
+    assert.equal(glBal('1405'), 2071900, `${todayStr}: GL 1405 === 20719`);
+    assert.equal(glBal('1122'), 361600, `${todayStr}: GL 1122 === 3616`);
+    assert.equal(glBal('2202'), -430000, `${todayStr}: GL 2202 === -4300`);
+    assert.equal(glBal('1221'), 200000, `${todayStr}: GL 1221 === 2000`);
+    assert.equal(glBal('2203'), 0, `${todayStr}: GL 2203 === 0`);
+    assert.equal(glBal('1123'), 0, `${todayStr}: GL 1123 === 0`);
+    assert.equal(glBal('2241'), 0, `${todayStr}: GL 2241 === 0`);
+    for (const v of d.glVouchers) {
+      assert.ok(v.date >= glPer.start && v.date <= glPer.end, `${todayStr}: voucher ${v.id} ${v.date} inside ${glPer.start}..${glPer.end}`);
+    }
+    for (const sd of d.stockDocs) {
+      assert.ok(sd.date < book.startDate, `${todayStr}: pre-opening stockDoc ${sd.id} (${sd.date}) must be < ${book.startDate}`);
+    }
+    for (const g of d.grainDocs) {
+      assert.ok(g.date < book.startDate, `${todayStr}: pre-opening grainDoc ${g.id} (${g.date}) must be < ${book.startDate}`);
+    }
   }
 });
