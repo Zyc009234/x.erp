@@ -308,6 +308,9 @@ function audit(ctx, action, detail = '') { S.audit.run(new Date().toISOString(),
 const COLS = ['documentFiles','priceRules','kits','contractConfirmations','orderDrafts', 'quotations', 'bankStatements', 'exchanges', 'productFields', 'returnReasons', 'gapRequests', 'demandUnits', 'purchaseRequests', 'purchaseRequestLinks', 'planReceiptLinks', 'purchaseBatches', 'landedCostAdjustments', 'glBooks', 'glSubjects', 'glPeriods', 'glVouchers', 'glEvents', 'glMappings', 'products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'scrapRecords', 'finance', 'warehouses', 'warehouseBins', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'grainVehicles', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'contractTpls', 'attendance', 'leaves', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'repairIntakeEntries', 'repairIntakes', 'productionOrders', 'productionRequests', 'outsourceOrders', 'mesWorkOrders', 'mesReports', 'schedules', 'todos', 'priceMonitors', 'adminSeals', 'adminSealLogs', 'adminVehicles', 'adminVehicleLogs', 'parcelStations', 'parcelRoutes', 'inboundParcels', 'parcelConsolidations', 'supplierShipments'];
 const DATED = ['sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'transferDocs', 'shipments', 'shipBills', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'deliveries', 'invoices', 'grainDocs', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'attendance', 'payrolls', 'fixedAssets', 'engJobs', 'farmLogs', 'repairOrders', 'productionOrders', 'outsourceOrders', 'landedCostAdjustments'];
 const CATS = ['电子产品', '办公用品', '家居用品', '食品饮料'];
+const MAX_CATEGORIES = 10000;
+const MAX_CAT_IMPORT_BATCH = 2000;
+const MAX_CAT_BATCH_DELETE = 1000;
 const LEVELS = ['VIP', 'A级', 'B级', 'C级'];
 const METHODS = ['银行转账', '现金', '支付宝', '微信', 'GCash', '承兑汇票'];
 const FIN_CATS = { income: ['其他收入', '投资收益', '退款'], expense: ['工资', '房租', '水电', '办公费', '差旅', '营销推广', '快递费', '其他支出'] };
@@ -2395,6 +2398,10 @@ function saveEntity(ctx, col, id, noTx = false) {
         const initWh = ctx.body.wh ? activeWh(ctx.body.wh) : activeWh(resolveEffectiveCategoryDefaultWh(ctx, r.category).whId);
         assertWhAllowed(ctx, initWh, '期初库存仓库');
         r._initWh = initWh;
+      }
+      // Enforce unified total unique category cap on product custom category entry
+      if (r.category && (!rec || r.category !== rec.category)) {
+        assertProductCategoryWithinCap(r.category, rec ? rec.category : '');
       }
       // Allocate / record SKU only after all validations pass
       if (!rec && !r.sku) {
@@ -10032,7 +10039,7 @@ function importProducts(ctx, opts = {}) {
       if (categoriesToCreate.size > 0) {
         try {
           const mergedPreviewCats = categoryPaths([...prevCatsForLimit, ...categoriesToCreate], new Set(prevCatsForLimit));
-          if (mergedPreviewCats.length > 1000) categoryLimitError = `导入后分类总数将达 ${mergedPreviewCats.length} 个，超出上限 1000 个（含父级）`;
+          if (mergedPreviewCats.length > MAX_CATEGORIES) categoryLimitError = `导入后分类总数将达 ${mergedPreviewCats.length} 个，超出上限 ${MAX_CATEGORIES} 个（含父级）`;
         } catch (e) {
           categoryLimitError = e.message;
         }
@@ -10128,7 +10135,7 @@ function importProducts(ctx, opts = {}) {
       const s = getMeta('settings', {});
       const prevCats = Array.isArray(s.categories) ? s.categories : [];
       const mergedCats = categoryPaths([...prevCats, ...categoriesToCreate], new Set(prevCats));
-      if (mergedCats.length > 1000) fail(`导入后分类总数将达 ${mergedCats.length} 个，超出上限 1000 个（含父级）`);
+      if (mergedCats.length > MAX_CATEGORIES) fail(`导入后分类总数将达 ${mergedCats.length} 个，超出上限 ${MAX_CATEGORIES} 个（含父级）`);
       createdCatsCount = mergedCats.length - prevCats.length;
       s.categories = mergedCats;
       setMeta('settings', s);
@@ -12966,6 +12973,7 @@ function restore(ctx) {
   const rollback=path.join(BACKUP_DIR,'pre-restore-'+Date.now()+'.db');
   db.prepare('VACUUM INTO ?').run(rollback);pmSnapshotFiles(rollback);
   tx(() => {
+    let restoredCatCount = 0;
     for(const p of src.products)if(p.category!=null&&!legacy.has(p.category))p.category=categoryName(p.category,true);
     writeAll(src);
     if (b.settings && typeof b.settings === 'object' && !Array.isArray(b.settings)) {
@@ -12990,8 +12998,12 @@ function restore(ctx) {
       if (inc.printTpl && typeof inc.printTpl === 'object') next.printTpl = inc.printTpl;
       if (inc.printTplList && typeof inc.printTplList === 'object') next.printTplList = inc.printTplList;
       if (inc.printTplActive && typeof inc.printTplActive === 'object') next.printTplActive = inc.printTplActive;
-      if (Array.isArray(inc.categories)) next.categories = categoryPaths(inc.categories,legacy);
-      if(next.categories?.length>1000)fail('商品分类最多 1000 个（含父级）');
+      if (Array.isArray(inc.categories)) next.categories = categoryPaths(inc.categories, legacy);
+      const RESTORE_CAT_CEILING = Math.max(MAX_CATEGORIES * 10, 100000);
+      restoredCatCount = Array.isArray(next.categories) ? next.categories.length : 0;
+      if (restoredCatCount > RESTORE_CAT_CEILING) {
+        fail(`完整备份中的商品分类数量超过系统安全上限（最多 ${RESTORE_CAT_CEILING} 个，含父级）`);
+      }
       if (Array.isArray(inc.departments)) next.departments = inc.departments.map(x => str(x, 40)).filter(Boolean).slice(0, 200);
       if (Array.isArray(inc.expCats)) next.expCats = inc.expCats.map(x => str(x, 40)).filter(Boolean).slice(0, 100);
       const eflow = inc.expenseFlow || inc.expFlow;
@@ -13114,7 +13126,7 @@ function restore(ctx) {
         audit(ctx, '显式迁移部署身份', b.sourceDeploymentId);
       }
     }
-    audit(ctx, '导入备份', `商品 ${src.products.length}，销售单 ${src.sales.length}`);
+    audit(ctx, '导入备份', `商品 ${src.products.length}，销售单 ${src.sales.length}` + (restoredCatCount > MAX_CATEGORIES ? `（恢复历史分类 ${restoredCatCount} 个，日常新增仍限 ${MAX_CATEGORIES}）` : ''));
   });
 }
 // Read metadata from the frozen database, never from a later live state.
@@ -17426,7 +17438,7 @@ function apiDataFor(ctx) {
 const apiDataHead = ctx => ({
   version: VERSION, settings: { ...publicSettings(ctx), modules: enabledModules(), feedbackUnread: fbUnread(), platform: PLAT, features: unlockedFeatures(), featureDetails: featureDetails(), hideDonate: isDonateHidden(), workspaceProfile: workspaceProfileMeta(), ...(ctx.user.role === 'admin' ? { deviceCode: ensureInstallId().slice(0, 12).toUpperCase() } : {}) },
   user: { ...publicUser(ctx.user), dept: userDept(ctx.user), perms: [...ctx.perms], canManageSuppliers: canManageSuppliers(ctx), allowedStores: (() => { const s = userStoreScope(ctx); return s ? [...s] : null; })(), allowedReadWhs: (() => { const s = userWhReadScope(ctx); return s ? [...s] : null; })(), allowedWriteWhs: (() => { const s = userWhWriteScope(ctx); return s ? [...s] : null; })() },
-  meta: { ecommerce: EC_SCHEMA, modules: MODULES, perms: PERMS, docTypes: DOC_TYPES, expCats: EXP_CATS, defaultWh: defaultWhFor(ctx) || DEFAULT_WH, provinces: PROVINCES, regions: REGIONS, businessDate:today(), serverTime:new Date().toISOString(), timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone }
+  meta: { ecommerce: EC_SCHEMA, modules: MODULES, perms: PERMS, docTypes: DOC_TYPES, expCats: EXP_CATS, defaultWh: defaultWhFor(ctx) || DEFAULT_WH, provinces: PROVINCES, regions: REGIONS, businessDate:today(), serverTime:new Date().toISOString(), timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone, categoryLimits: { maxTotal: MAX_CATEGORIES, maxImportBatch: MAX_CAT_IMPORT_BATCH, maxBatchDelete: MAX_CAT_BATCH_DELETE } }
 });
 route('POST', '/api/settings/redeem', async ctx => {
   if (DEMO) fail('演示环境不支持激活功能', 403);
@@ -17916,6 +17928,7 @@ route('PUT', '/api/settings', ctx => {
       s.lowStockAlertNotifyConfig = cleanLowStockAlertNotifyConfig(b.lowStockAlertNotifyConfig, { validWhIds: activeWhIds });
       changes.push(`库存预警接收设置已更新（${s.lowStockAlertNotifyConfig.enabled ? (s.lowStockAlertNotifyConfig.recipientMode === 'selected' ? '指定接收人' : '全部有权限人员') : '默认规则'}）`);
     }
+  }
   if ('importTemplateConfig' in b) {
     if (b.importTemplateConfig === null) {
       delete s.importTemplateConfig;
@@ -18189,6 +18202,17 @@ function categoryName(raw,allowEmpty=false){
   return parts.join('/');
 }
 const categoryMatch=(value,parent)=>value===parent||String(value||'').startsWith(parent+'/');
+function assertProductCategoryWithinCap(category, currentCategory = '') {
+  if (!category || (currentCategory && category === currentCategory)) return;
+  const sCats = getMeta('settings', {}).categories || [];
+  const existingRaw = [...sCats, ...list('products').map(p => p.category).filter(Boolean)];
+  const catLegacy = new Set(existingRaw);
+  const existingPaths = categoryPaths(existingRaw, catLegacy);
+  const nextPaths = categoryPaths([...existingPaths, category], catLegacy);
+  if (nextPaths.length > Math.max(MAX_CATEGORIES, existingPaths.length)) {
+    fail(`商品分类总数已达上限（最多 ${MAX_CATEGORIES} 个，含父级），请先在分类管理中整理已有分类或选择现有分类`, 400);
+  }
+}
 function categoryPaths(values,legacy=new Set()){
   const result=new Set();
   for(const value of values){
@@ -18213,16 +18237,18 @@ function saveCategories(ctx){
   const b=ctx.body,s=getMeta('settings',{}),products=list('products');
   if(b.list!==undefined&&!Array.isArray(b.list))fail('商品分类列表格式不正确');
   if(b.rename&&b.remove!==undefined)fail('分类改名和删除请分别操作');
-  const existing=[...(s.categories||[]),...products.map(p=>p.category).filter(Boolean)],legacy=new Set(existing);
+  const existingRaw=[...(s.categories||[]),...products.map(p=>p.category).filter(Boolean)],legacy=new Set(existingRaw);
+  const existing=categoryPaths(existingRaw,legacy);
+  const maxInputLen=Math.max(MAX_CATEGORIES*5,existing.length*2);
+  if(Array.isArray(b.list)&&b.list.length>maxInputLen)fail(`单次提交商品分类列表过长（最多 ${MAX_CATEGORIES} 个唯一分类，含父级）`);
   const input=b.list===undefined?existing:b.list;
-  if(input.length>1000)fail('商品分类最多 1000 个（含父级）');
   let names=categoryPaths(input,legacy),changed=0,note='';
-  const known=categoryPaths([...existing,...names],legacy),changes=[];
-  const sourceName=raw=>known.includes(raw)?raw:categoryName(raw);
+  const known=categoryPaths([...existing,...names],legacy),knownSet=new Set(known),changes=[];
+  const sourceName=raw=>knownSet.has(raw)?raw:categoryName(raw);
   const identity=value=>{try{return categoryName(value);}catch{return value;}};
   if(b.rename){
     const from=sourceName(b.rename.from),to=categoryName(b.rename.to);
-    if(!known.includes(from))fail('商品分类不存在',404);
+    if(!knownSet.has(from))fail('商品分类不存在',404);
     if(from!==to){
       if(to.startsWith(from+'/'))fail('不能把分类移动到自身或自己的子分类下面');
       const mapped=value=>{
@@ -18244,7 +18270,8 @@ function saveCategories(ctx){
     for(const p of products)if(identity(p.category)===name)changes.push({...p,category:''});
     note=`删除「${name}」，原商品改为未分类`;
   }
-  if(names.length>1000)fail('商品分类最多 1000 个（含父级）');
+  const maxAllowed=Math.max(MAX_CATEGORIES,existing.length);
+  if(names.length>maxAllowed)fail(`商品分类最多 ${MAX_CATEGORIES} 个（含父级）`);
   let ruleMappings = null, ruleDeleted = null;
   if (b.rename) {
     const from = sourceName(b.rename.from), to = categoryName(b.rename.to);
@@ -18362,7 +18389,8 @@ function migrateLegacyCategories(ctx) {
     ...(b.seed33 ? STANDARD_33_CATS : []),
     ...existing.map(c => mappings.get(c) || c),
   ], legacy);
-  if (nextCats.length > 1000) fail('商品分类最多 1000 个（含父级）');
+  const existingPathsCount = categoryPaths(existing, legacy).length;
+  if (nextCats.length > Math.max(MAX_CATEGORIES, existingPathsCount)) fail(`商品分类最多 ${MAX_CATEGORIES} 个（含父级）`);
   let changed = 0;
   tx(() => {
     for (const p of affectedProducts) {
@@ -18384,7 +18412,7 @@ function seedStandardCategories(ctx) {
   const existing = [...(s.categories || []), ...products.map(p => p.category).filter(Boolean)];
   const legacy = new Set(existing);
   const nextCats = categoryPaths([...STANDARD_33_CATS, ...existing], legacy);
-  if (nextCats.length > 1000) fail('商品分类最多 1000 个（含父级）');
+  if (nextCats.length > MAX_CATEGORIES) fail(`商品分类最多 ${MAX_CATEGORIES} 个（含父级）`);
   tx(() => { s.categories = nextCats; setMeta('settings', s); });
   audit(ctx, '导入 33 大类预设分类', `当前共 ${nextCats.length} 个分类路径`);
   return { categories: nextCats, added: Math.max(0, nextCats.length - categoryPaths(existing, legacy).length) };
@@ -18999,7 +19027,7 @@ function rematchProductCategories(ctx) {
     if (toCreate.size > 0) {
       const prevCats = Array.isArray(s.categories) ? s.categories : [];
       const mergedCats = categoryPaths([...prevCats, ...toCreate], new Set(prevCats));
-      if (mergedCats.length > 1000) fail(`归位后分类总数将达 ${mergedCats.length} 个，超出上限 1000 个（含父级）`);
+      if (mergedCats.length > MAX_CATEGORIES) fail(`归位后分类总数将达 ${mergedCats.length} 个，超出上限 ${MAX_CATEGORIES} 个（含父级）`);
       createdCategories = mergedCats.length - prevCats.length;
       s.categories = mergedCats;
       setMeta('settings', s);
@@ -19036,11 +19064,21 @@ function rehomeCategoriesByPrefix(ctx) {
   const autoCreatedParents = new Set();
   const skippedTooDeep = [];
   const conflicts = [];
+  const descByTop = new Map();
+  for (const c of existingPaths) {
+    const slash = c.indexOf('/');
+    if (slash > 0) {
+      const root = c.slice(0, slash);
+      let arr = descByTop.get(root);
+      if (!arr) { arr = []; descByTop.set(root, arr); }
+      arr.push(c);
+    }
+  }
   for (const pth of existingPaths) {
     if (pth.includes('/')) continue;
     const hit = resolvePrefixMajorCat(pth, [...existingTops, ...autoCreatedParents], true);
     if (!hit) continue;
-    const desc = existingPaths.filter(c => c.startsWith(pth + '/'));
+    const desc = descByTop.get(pth) || [];
     const maxDescDepth = desc.reduce((m, c) => Math.max(m, c.split('/').length), 1);
     // M04：含子树时整棵子树一起迁移；若迁移后将超过 3 级则阻止自动归位
     if (maxDescDepth + 1 > 3) {
@@ -19066,6 +19104,7 @@ function rehomeCategoriesByPrefix(ctx) {
   }
   const remappedCats = existingPaths.map(c => mapping.get(c) || c);
   const nextCats = categoryPaths([...remappedCats, ...autoCreatedParents], legacy);
+  if (nextCats.length > Math.max(MAX_CATEGORIES, existingPaths.length)) fail(`归位后分类总数将达 ${nextCats.length} 个，超出上限 ${MAX_CATEGORIES} 个（含父级）`);
   let prodChanged = 0;
   tx(() => {
     for (const p of products) {
@@ -19087,7 +19126,7 @@ function importCategories(ctx) {
   const autoMountPrefix = b.autoMountPrefix !== false;
   const rawRows = Array.isArray(b.rows) ? b.rows : (Array.isArray(b.items) ? b.items : (Array.isArray(b.categories) ? b.categories : null));
   if (!rawRows || !rawRows.length) fail('请至少提供一条商品分类数据');
-  if (rawRows.length > 2000) fail('单次最多导入 2000 行分类数据');
+  if (rawRows.length > MAX_CAT_IMPORT_BATCH) fail(`单次最多导入 ${MAX_CAT_IMPORT_BATCH} 行分类数据（分类总量上限 ${MAX_CATEGORIES} 个含父级，超出请分批导入）`);
   const s = getMeta('settings', {});
   const products = list('products');
   const existingRaw = [...(s.categories || []), ...products.map(p => p.category).filter(Boolean)];
@@ -19097,13 +19136,17 @@ function importCategories(ctx) {
   const existingTops = [...new Set(existingPaths.map(v => String(v || '').split('/')[0].trim()).filter(Boolean))];
   // M05：预扫描整份导入文件中用户显式声明的一级大类，优先挂载用户自定义大类而不误建内置 33 大类
   const fileTops = [];
+  const fileTopsSet = new Set();
   for (let i = 0; i < rawRows.length; i++) {
     const rawText = parseImportCategoryRow(rawRows[i]);
     if (!rawText) continue;
     try {
       const n = categoryName(rawText);
       const top = n.split('/')[0].trim();
-      if (top && !/^(\d{2})\d{2,}(?:[-_\s—–]|$)/.test(top) && !fileTops.includes(top)) fileTops.push(top);
+      if (top && !/^(\d{2})\d{2,}(?:[-_\s—–]|$)/.test(top) && !fileTopsSet.has(top)) {
+        fileTopsSet.add(top);
+        fileTops.push(top);
+      }
     } catch {}
   }
   const queuedSet = new Set();
@@ -19113,6 +19156,11 @@ function importCategories(ctx) {
   const errors = [];
   const previewRows = [];
   const autoCreatedParents = new Set();
+  const candidateTops = [...fileTops];
+  const candidateTopsSet = new Set(fileTops);
+  for (const t of existingTops) {
+    if (!candidateTopsSet.has(t)) { candidateTopsSet.add(t); candidateTops.push(t); }
+  }
 
   for (let i = 0; i < rawRows.length; i++) {
     const item = rawRows[i];
@@ -19131,11 +19179,15 @@ function importCategories(ctx) {
     }
     let autoMounted = false, autoCreatedParent = false;
     if (autoMountPrefix && !normalized.includes('/')) {
-      const hit = resolvePrefixMajorCat(normalized, [...fileTops, ...existingTops, ...autoCreatedParents], true);
+      const hit = resolvePrefixMajorCat(normalized, candidateTops, true);
       if (hit) {
         normalized = `${hit.top}/${normalized}`;
         autoMounted = true;
-        if (hit.autoCreateParent && !existingSet.has(hit.top)) { autoCreatedParent = true; autoCreatedParents.add(hit.top); }
+        if (hit.autoCreateParent && !existingSet.has(hit.top)) {
+          autoCreatedParent = true;
+          autoCreatedParents.add(hit.top);
+          if (!candidateTopsSet.has(hit.top)) { candidateTopsSet.add(hit.top); candidateTops.push(hit.top); }
+        }
       }
     }
     if (seenRowPaths.has(normalized)) {
@@ -19159,13 +19211,16 @@ function importCategories(ctx) {
   }
 
   const nextCats = categoryPaths([...existingPaths, ...toAdd], legacy);
-  if (nextCats.length > 1000) fail(`导入后分类总数将达 ${nextCats.length} 个，超出上限 1000 个（含父级）`);
+  if (nextCats.length > MAX_CATEGORIES) fail(`导入后分类总数将达 ${nextCats.length} 个，超出上限 ${MAX_CATEGORIES} 个（含父级）`);
   if (dryRun) {
     return {
       dryRun: true,
       totalRows: rawRows.length,
       willAdd: toAdd,
       willAddCount: toAdd.length,
+      projectedTotal: nextCats.length,
+      maxCategories: MAX_CATEGORIES,
+      maxBatchRows: MAX_CAT_IMPORT_BATCH,
       skipped,
       skippedCount: skipped.length,
       errors,
@@ -19200,7 +19255,7 @@ function batchDeleteCategories(ctx) {
   const b = ctx.body || {};
   const rawList = Array.isArray(b.names) ? b.names : (Array.isArray(b.list) ? b.list : (Array.isArray(b.ids) ? b.ids : null));
   if (!rawList || !rawList.length) fail('请先勾选要删除的商品分类');
-  if (rawList.length > 1000) fail('单次最多批量删除 1000 个商品分类');
+  if (rawList.length > MAX_CAT_BATCH_DELETE) fail(`单次最多批量删除 ${MAX_CAT_BATCH_DELETE} 个商品分类（超出请分批删除）`);
 
   const s = getMeta('settings', {});
   const products = list('products');
@@ -19240,6 +19295,14 @@ function batchDeleteCategories(ctx) {
   });
 
   const remainingSet = new Set(known);
+  const directChildCount = new Map();
+  for (const v of remainingSet) {
+    const slash = String(v).lastIndexOf('/');
+    if (slash > 0) {
+      const parent = v.slice(0, slash);
+      directChildCount.set(parent, (directChildCount.get(parent) || 0) + 1);
+    }
+  }
   const deleted = [];
   const failed = [];
 
@@ -19253,15 +19316,19 @@ function batchDeleteCategories(ctx) {
       failed.push({ name, reason: `该分类下仍有 ${refCnt} 个商品引用，无法删除`, productCount: refCnt });
       continue;
     }
-    let childCnt = 0;
-    for (const v of remainingSet) {
-      if (v !== name && v.startsWith(name + '/')) childCnt++;
-    }
+    const childCnt = directChildCount.get(name) || 0;
     if (childCnt > 0) {
       failed.push({ name, reason: `该分类下仍有 ${childCnt} 个子分类未删除，请先勾选或删除子分类`, childCount: childCnt });
       continue;
     }
     remainingSet.delete(name);
+    const slash = String(name).lastIndexOf('/');
+    if (slash > 0) {
+      const parent = name.slice(0, slash);
+      const nextCnt = (directChildCount.get(parent) || 1) - 1;
+      if (nextCnt > 0) directChildCount.set(parent, nextCnt);
+      else directChildCount.delete(parent);
+    }
     deleted.push(name);
   }
 
@@ -23176,6 +23243,7 @@ route('POST', '/api/products/variants', ctx => tx(() => {
   if (cList.length * sList.length > 100) fail('单次最多批量生成 100 个颜色/尺码组合');
   const unit = str(b.unit, 16) || defaultUnit();
   const category = categoryName(b.category || '', true);
+  if (category) assertProductCategoryWithinCap(category);
   if (useCategoryRule) {
     const ruleCheck = catSkuRules.resolveCategoryRule(getMeta('settings', {}).categorySkuRules || {}, category, categoryName);
     if (!ruleCheck.matched) fail('请填写基础编码（SKU 前缀），或选择已配置编码规则的商品分类', 400);

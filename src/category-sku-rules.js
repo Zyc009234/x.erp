@@ -4,7 +4,7 @@ const SKU_PREFIX_RE = /^[A-Za-z0-9_-]{1,16}$/;
 const MAX_SKU_LEN = 64;
 const MIN_DIGITS = 1;
 const MAX_DIGITS = 12;
-const MAX_RULES = 1000;
+const MAX_RULES = 10000;
 const VALID_MODES = new Set(['inherit', 'custom', 'none']);
 
 function escapeRegExp(s) {
