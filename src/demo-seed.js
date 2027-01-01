@@ -255,7 +255,7 @@ function inspectDemoMixedData({
   };
 }
 
-function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管理员' } = {}) {
+function buildDemoDataset({ includeReceiptFreight = false, todayStr, adminUserId = 'u_admin', adminName = '管理员' } = {}) {
   const td = /^\d{4}-\d{2}-\d{2}$/.test(String(todayStr || '')) ? String(todayStr) : fmtDate(new Date());
   const { start: monthStart, end: monthEnd, ym } = monthBounds(td);
   const dAgo = n => shiftDate(td, -Math.max(0, n));
@@ -734,7 +734,7 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
     },
     {
       id: 'demo_sd_po2', no: sdPo2No, dir: 'in', type: '采购入库', date: dPo2, wh: 'w1', storeId: 'w1', status: '正常',
-      srcOrderId: 'demo_po_2', srcOrderKind: 'purchase', srcNo: po2No,
+      ...(includeReceiptFreight ? {freightPending:true} : {}), srcOrderId: 'demo_po_2', srcOrderKind: 'purchase', srcNo: po2No,
       items: [{ productId: 'demo_p4', sourceLineId: 'demo_po2_l1', qty: 100, cost: 12 }],
       remark: '采购入库示例', operator: '示例-赵仓管', createdAt: dPo2,
     },

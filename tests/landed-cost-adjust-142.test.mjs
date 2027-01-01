@@ -87,4 +87,42 @@ test('#142 T11: post-receipt freight adjustment 650 -> 945 (+295) splits accurat
   const mine = listRes.data.filter(x => !String(x?.id || '').startsWith('demo_'));
   assert.equal(mine.length, 1);
   assert.equal(mine[0].no, adj.data.no);
+  const leg = await req("POST", "/api/receipt-freight", {reference:"last-mile",currency:"CNY",amount:"10.00",method:"amount",receiptIds:adj.data.receiptDocIds},token);
+  assert.equal(leg.status,200,JSON.stringify(leg.data));
+  assert.equal(leg.data[0].inventoryDelta,4);
+  assert.equal(leg.data[0].cogsDelta,6);
+});
+
+test('Partial receipts, pending, shared bill, duplicate, zero and reversal', async t=>{
+  const {req,token}=await startServer(t);
+  await req('POST','/api/demo/clear',{confirm:'CLEAR_DEMO'},token);
+  await req('PUT','/api/settings',{modules:['inventory','products','sales','purchase','parties','finance','reports'],orderApprove:{sales:false,purchase:false}},token);
+  const settings=await req('PUT','/api/settings',{currency:{purchase:'CNY',sales:'PHP',rate:10}},token);
+  assert.equal(settings.status,200,JSON.stringify(settings.data));
+  async function post(url,body,status=200){
+    const r=await req('POST','/api/'+url,body,token);
+    assert.equal(r.status,status,JSON.stringify(r.data));
+    return r.data;
+  }
+  const sup=await post('suppliers',{name:'示例供货'});
+  const p=await post('products',{name:'示例箱',sku:'FF01',unit:'个',supplierPrice:10,price:30});
+  const order=()=>post('orders/purchase',{date:'2026-01-01',partyId:sup.id,items:[{productId:p.id,unit:'个',qty:10,price:10}]});
+  const receive=(po,qty,receiptFreight,status)=>post('orders/purchase/'+po.id+'/receive',{items:[{lineIndex:0,qty}],receiptFreight},status);
+  const bill={currency:'CNY',reference:'BL-1',amount:'1.01',method:'qty'};
+  const a=await order(), b=await order();
+  const first=await receive(a,2,{pending:true});
+  assert.equal(first.doc.freightPending,true);
+  const second=await receive(b,1,{...bill,reference:'zero',amount:'0'});
+  const shared={...bill,receiptIds:[first.doc.id,second.doc.id]};
+  const result=await post('receipt-freight',shared);
+  assert.deepEqual(result.map(r=>r.delta),[0.67,0.34]);
+  await post('receipt-freight',shared,409);
+  await receive(a,1,bill,409);
+  await post('landed-cost-adjustments/'+result[0].id+'/void',{});
+  await post('landed-cost-adjustments/'+result[1].id+'/void',{},409);
+  const fx={...shared,reference:'FX',currency:'PHP',amount:'10.10'};
+  await post('receipt-freight',fx,409);
+  const converted=await post('receipt-freight',{...fx,rate:10});
+  assert.equal(converted[0].receiptFreight.totalCents,101);
+  await receive(a,8,{...bill,method:'amount',reference:'BL-2'});
 });

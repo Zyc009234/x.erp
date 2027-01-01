@@ -121,7 +121,7 @@ test('sales-purchase full linkage: direct PO from net shortage, permission guard
 
     // 4) Direct PO #1 for partial shortage qty 4
     const po1Res = await srv.api('POST', `/api/orders/sales/${so.id}/direct-purchase`, {
-      supplierId: sup.id, wh: defaultWh, expectedDate: '2026-12-20',
+      supplierId: sup.id, wh: defaultWh, expectedDate: new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10),
       items: [{ sourceLineId: lineId, productId: prod.id, qty: 4, price: 118, unit: '台' }],
     });
     assert.equal(po1Res.status, 200, JSON.stringify(po1Res.body));
