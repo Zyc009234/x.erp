@@ -7,6 +7,7 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%236366f1'/%3E%3Cstop offset='1' stop-color='%2306b6d4'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='url(%23g)'/%3E%3Ctext x='32' y='45' font-size='38' font-family='Arial' font-weight='bold' fill='white' text-anchor='middle'%3EE%3C/text%3E%3C/svg%3E">
 <script src="vendor/chart.umd.min.js"></script>
 <script src="vendor/i18n.js"></script>
+<script src="vendor/contract-vars.js"></script>
 <style>
 :root{
   --bg:#f4f6fb;--panel:#fff;--panel2:#f9fafb;--text:#1f2937;--muted:#6b7280;--border:#e8ebf2;
@@ -648,6 +649,23 @@ html.mobile .spec-sub{display:block;margin-top:2px}
 .ct-rich-editor h2,.ct-rich-doc h2{font-size:1.35em;margin:9px 0 5px}
 .ct-rich-editor h3,.ct-rich-doc h3{font-size:1.15em;margin:8px 0 4px}
 .ct-rich-doc{line-height:1.75;word-break:break-word}
+.ct-var-lib{border-bottom:1px solid var(--border);background:var(--panel);padding:6px 8px;font-size:12px}
+.ct-var-lib.is-boxed{border:1px solid var(--border);border-radius:8px;margin-bottom:6px}
+.ct-var-head{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.ct-var-head .ct-var-title{font-weight:600;font-size:12px;color:var(--text)}
+.ct-var-head .ct-var-toggle{margin-left:auto;padding:2px 8px;font-size:11px;min-height:24px}
+.ct-var-search{flex:1;min-width:140px;max-width:260px;height:26px;padding:0 8px;border:1px solid var(--border);border-radius:6px;background:var(--panel2);color:var(--text);font-size:12px}
+.ct-var-tabs{display:flex;gap:4px;flex-wrap:wrap;margin-top:6px}
+.ct-var-tab{border:1px solid var(--border);background:var(--panel2);color:var(--muted);border-radius:999px;padding:2px 9px;font-size:11px;cursor:pointer;line-height:1.5}
+.ct-var-tab.active{background:var(--primary);border-color:var(--primary);color:#fff}
+.ct-var-chips{display:flex;gap:4px;flex-wrap:wrap;margin-top:6px;max-height:120px;overflow-y:auto;padding:1px}
+.ct-var-chip{display:inline-flex;align-items:center;gap:3px;border:1px solid var(--border);background:var(--panel2);color:var(--text);border-radius:6px;padding:2px 7px;font-size:11.5px;min-height:24px;cursor:pointer;white-space:nowrap}
+.ct-var-chip:hover,.ct-var-chip.is-active{border-color:var(--primary);background:var(--primary-soft);color:var(--primary)}
+.ct-var-chip .ct-var-tok{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;opacity:.72}
+.ct-var-info{margin-top:6px;padding:5px 8px;border-radius:6px;background:var(--panel2);border:1px dashed var(--border);font-size:11.5px;line-height:1.5;color:var(--muted)}
+.ct-var-info b{color:var(--text)}
+.ct-var-info code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:var(--primary)}
+.ct-var-empty{font-size:11.5px;color:var(--muted);padding:4px 2px}
 .ct-col-cfg-bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--panel2,#f8fafc)}
 .ct-col-cfg-bar .ct-col-sum{font-size:12px;color:var(--muted,#64748b);flex:1;min-width:160px}
 .ct-col-cfg-panel{border:1px solid var(--border);border-radius:10px;padding:10px;margin:0 0 10px;background:var(--panel)}
@@ -9673,6 +9691,23 @@ function printStyle(paperKey, tpl) {
   .foot{margin-top:6px;font-size:${isPin ? '12px' : '10px'};color:${isPin ? '#000' : '#444'};text-align:right}
   ${paperKey === 'third' ? '.s-title h2{margin:1px 0 3px}.s-meta{margin:1px 0}th,td{padding:2px 4px;line-height:1.25}.s-sign{margin-top:6px}.s-foot,.foot{margin-top:3px}.sales-print .sales-meta{margin:1.5mm 0 1mm;line-height:1.3}.sales-print .sales-adjust,.sales-print .sales-receipt,.sales-print .sales-notes,.sales-print .sales-contact,.sales-print .sales-brand,.sales-print .s-sign{margin-top:1.5mm;line-height:1.3}' : ''}
   .ct-rich-doc{line-height:1.75;word-break:break-word}
+.ct-var-lib{border-bottom:1px solid var(--border);background:var(--panel);padding:6px 8px;font-size:12px}
+.ct-var-lib.is-boxed{border:1px solid var(--border);border-radius:8px;margin-bottom:6px}
+.ct-var-head{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.ct-var-head .ct-var-title{font-weight:600;font-size:12px;color:var(--text)}
+.ct-var-head .ct-var-toggle{margin-left:auto;padding:2px 8px;font-size:11px;min-height:24px}
+.ct-var-search{flex:1;min-width:140px;max-width:260px;height:26px;padding:0 8px;border:1px solid var(--border);border-radius:6px;background:var(--panel2);color:var(--text);font-size:12px}
+.ct-var-tabs{display:flex;gap:4px;flex-wrap:wrap;margin-top:6px}
+.ct-var-tab{border:1px solid var(--border);background:var(--panel2);color:var(--muted);border-radius:999px;padding:2px 9px;font-size:11px;cursor:pointer;line-height:1.5}
+.ct-var-tab.active{background:var(--primary);border-color:var(--primary);color:#fff}
+.ct-var-chips{display:flex;gap:4px;flex-wrap:wrap;margin-top:6px;max-height:120px;overflow-y:auto;padding:1px}
+.ct-var-chip{display:inline-flex;align-items:center;gap:3px;border:1px solid var(--border);background:var(--panel2);color:var(--text);border-radius:6px;padding:2px 7px;font-size:11.5px;min-height:24px;cursor:pointer;white-space:nowrap}
+.ct-var-chip:hover,.ct-var-chip.is-active{border-color:var(--primary);background:var(--primary-soft);color:var(--primary)}
+.ct-var-chip .ct-var-tok{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;opacity:.72}
+.ct-var-info{margin-top:6px;padding:5px 8px;border-radius:6px;background:var(--panel2);border:1px dashed var(--border);font-size:11.5px;line-height:1.5;color:var(--muted)}
+.ct-var-info b{color:var(--text)}
+.ct-var-info code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:var(--primary)}
+.ct-var-empty{font-size:11.5px;color:var(--muted);padding:4px 2px}
   .ct-rich-doc table{width:100%;border-collapse:collapse;margin:8px 0}
   .ct-rich-doc thead{display:table-header-group}
   .ct-rich-doc tr{break-inside:avoid;page-break-inside:avoid}
@@ -27653,7 +27688,7 @@ function pageContracts() {
   <div id="ctBody"></div>`;
   const ctBody = $('#ctBody');
   if (ui.ctTab === 'tpl') {
-    ctBody.innerHTML = `<div class="card"><div class="card-head" style="flex-wrap:wrap;gap:8px"><h3>合同模板</h3><span class="sub-t">支持 Word/WPS 富文本粘贴与变量：{{company}}、{{party}}、{{itemsTable}}、{{amount}}、{{date}}、{{no}}、{{orderNo}}</span><div style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap"><button class="btn" id="ctTplWordPaste">${ic('file')}从 Word 粘贴合同</button><button class="btn primary" id="ctTplAdd">${ic('plus')}新建合同模板</button></div></div><div class="card-body">
+    ctBody.innerHTML = `<div class="card"><div class="card-head" style="flex-wrap:wrap;gap:8px"><h3>合同模板</h3><span class="sub-t">支持 Word/WPS 富文本粘贴与分类变量库（需方/供方、税号、开户行、账号、含税/未税金额大写等）</span><div style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap"><button class="btn" id="ctTplWordPaste">${ic('file')}从 Word 粘贴合同</button><button class="btn primary" id="ctTplAdd">${ic('plus')}新建合同模板</button></div></div><div class="card-body">
       ${tpls.length ? `<div class="table-wrap"><table class="tbl"><thead><tr><th>模板名称</th><th>类型</th><th>格式</th><th>操作</th></tr></thead><tbody>${tpls.map(t => `<tr><td><b>${esc(t.name)}</b></td><td>${badge(t.kind, 'blue plain')}</td><td>${t.bodyFormat === 'richtext' ? badge('Word 富文本', 'green plain') : badge('纯文本/分块', 'gray')}</td><td><div class="ops"><button class="tbtn" data-ctt-edit="${t.id}">编辑</button><button class="tbtn danger-text" data-ctt-del="${t.id}">删除</button></div></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">还没有自定义合同模板，点击右上角「从 Word 粘贴合同」或「新建合同模板」创建</div>'}
     </div></div>`;
     $('#ctTplWordPaste').onclick = () => agVisualTemplate(null, { mode: 'richtext' });
@@ -27671,7 +27706,7 @@ function pageContracts() {
     {t:'合同标题', r:r => `<b>${esc(r.title)}</b><div class="sub-t">${esc(r.category || r.kind)}${r.sourceSnapshot&&byId(db.sales,r.orderId)?.version!==r.sourceVersion?' · 来源已变化':''}</div>`},
     {t:'对方单位', r:r => esc(r.partyName)},
     {t:'关联单据', r:r => r.orderNo ? `<span class="badge blue plain">${esc(r.orderNo)}</span>` : '<span class="sub-t">-</span>'},
-    {t:'合同金额', cls:'num', r:r => money(r.amount), s:r => r.amount},
+    {t:'合同金额', cls:'num', r:r => money(r.amount, r.currency || 'CNY'), s:r => r.amount},
     {t:'签订日期', r:r => r.date, s:r => r.date},
     {t:'状态', r:r => badge(r.status, r.status === '执行中' ? 'blue' : r.status === '已完成' ? 'green' : 'gray')},
     {t:'操作', r:r => `<div class="ops"><button class="tbtn" data-act="agContractDesk" data-id="${r.id}">关联／确认单</button><button class="tbtn" data-ct-files="${r.id}">附件${(r.files || []).length ? `(${r.files.length})` : ''}</button><button class="tbtn" data-ct-pr="${r.id}">打印</button><button class="tbtn" data-ct-word="${r.id}">导出 Word</button><button class="tbtn" data-ct-ed="${r.id}">编辑</button>${r.sourceSnapshot&&r.status==='草稿'?`<button class="tbtn" data-act="refreshOrderContract" data-id="${r.id}">刷新来源</button>`:''}<button class="tbtn danger-text" data-ct-del="${r.id}">删除</button></div>`}
@@ -27687,12 +27722,23 @@ function pageContracts() {
       const curVal = c.orderKind + '|' + c.orderId;
       if (!orderOpts.some(x => x[0] === curVal)) orderOpts.splice(1, 0, [curVal, `${c.orderNo || c.orderId}（原关联单据）`]);
     }
+    const _ctCurOf = (ok, oid) => {
+      const col = ok === 'sales' ? 'sales' : ok === 'purchase' ? 'purchases' : ok === 'grain' ? 'grainDocs' : '';
+      const o = col && oid ? byId(db[col] || [], oid) : null;
+      return String(o ? (o.currency || 'CNY') : (c?.currency || 'CNY')).trim().toUpperCase() || 'CNY';
+    };
+    const _ctCurLabel = cur => (cur === 'CNY' || cur === 'RMB') ? '元' : cur;
+    const initCur = _ctCurOf(c?.orderKind || '', c?.orderId || '');
+    const isLocked = !!(c?.sourceSnapshot && c.status !== '草稿');
+    const isDraftEdit = !isLocked && (!c || c.status === '草稿');
+    const initPlainBody = (isDraftEdit && c?.contentFormat !== 'richtext' && c?.draftSource) ? c.draftSource : (c ? c.content || '' : '');
+    const initRichHtml = (isDraftEdit && c?.contentFormat === 'richtext' && c?.draftSourceHtml) ? c.draftSourceHtml : (c?.contentHtml || '');
     openModal(`${modalHead(c ? '编辑合同 · ' + c.no : '新建合同')}<div class="m-body"><div class="form-grid">
       <label class="field"><span>合同标题 <i>*</i></span><input id="ctTitle" value="${esc(c ? c.title : '')}" placeholder="如：2026 年度玉米购销合同"></label>
       <label class="field"><span>合同类型</span><select id="ctKind">${['销售合同', '采购合同', '粮食购销合同', '通用合同'].map(k => `<option ${c && c.kind === k ? 'selected' : ''}>${k}</option>`).join('')}</select></label>
       <label class="field"><span>自定义分类（选填）</span><input id="ctCat" value="${esc(c ? (c.category || '') : '')}" placeholder="如：土地流转、农资采购、年度框架"></label>
       <label class="field"><span>关联往来档案（预签合同可先选客户／供应商）</span><select id="ctPartyRef"><option value="">不关联档案／手填</option>${[['customer',db.customers],['supplier',db.suppliers]].flatMap(([type,rs])=>(rs||[]).map(p=>`<option value="${type}|${p.id}" ${c?.partyType===type&&c?.partyId===p.id?'selected':''}>${type==='customer'?'客户':'供应商'} · ${esc(p.name)}</option>`)).join('')}</select></label><label class="field"><span>对方单位 / 姓名 <i>*</i></span><input id="ctParty" value="${esc(c ? c.partyName : '')}"></label>
-      <label class="field"><span>合同金额（元）</span><input type="number" step="0.01" id="ctAmt" value="${c ? c.amount : 0}"></label>
+      <label class="field"><span id="ctAmtLbl">合同金额（${esc(_ctCurLabel(initCur))}）</span><input type="number" step="0.01" id="ctAmt" value="${c ? c.amount : 0}"></label>
       <label class="field"><span>关联单据（销售/采购/粮食）</span><select id="ctOrd">${orderOpts.map(([v, l]) => `<option value="${esc(v)}" ${c && c.orderId && (c.orderKind + '|' + c.orderId) === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
       <label class="field"><span>签订方式</span><select id="ctTiming"><option value="before" ${c?.timing==='before'?'selected':''}>提前签订，后续关联实际业务</option><option value="after" ${c?.timing==='after'?'selected':''}>业务发生后补签</option><option value="external" ${c?.timing==='external'?'selected':''}>系统外往来合同</option></select></label><label class="field"><span>套用合同模板</span><select id="ctTpl"><option value="">-- 不套用 / 手写 --</option>${tpls.map(t => `<option value="${t.id}" ${c && c.tplId === t.id ? 'selected' : ''}>${esc(t.name)}${t.bodyFormat === 'richtext' ? '（Word 富文本）' : ''}</option>`).join('')}</select></label>
       <label class="field"><span>签订日期</span><input type="date" id="ctDate" value="${c ? c.date : today()}"></label>
@@ -27708,19 +27754,101 @@ function pageContracts() {
           <button type="button" class="btn sm" id="ctSaveAsTpl" style="margin-left:auto">另存为可复用合同模板</button>
         </div>
         ${c?.sourceSnapshot && c.status !== '草稿' ? '<div class="sub-t" style="color:#b45309;margin-bottom:6px">执行中合同内容不可覆盖，请另建修订版</div>' : ''}
-        <textarea id="ctBodyIn" rows="8">${esc(c ? c.content || '' : '')}</textarea>
+        <div id="ctSyncHint" class="sub-t" style="display:none;margin-bottom:6px"></div>
+        <div id="ctPlainVarLib"></div>
+        <textarea id="ctBodyIn" rows="8">${esc(initPlainBody)}</textarea>
         <div id="ctRichBox" style="display:none"></div>
       </div>
       <div class="field span2" id="ctSignBlockHost"></div>
     </div></div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="ctSave">${ic('check')}保存合同</button></div>`, 'xl');
     searchableSelect('ctOrd');searchableSelect('ctPartyRef');$('#ctPartyRef').onchange=()=>{const[type,id]=split($('#ctPartyRef').value),p=byId(type==='customer'?db.customers:db.suppliers,id);if(p)$('#ctParty').value=p.name;};
-    const isLocked = !!(c?.sourceSnapshot && c.status !== '草稿');
     let bodyMode = c?.contentFormat === 'richtext' ? 'richtext' : 'text';
     let curItemsTableCfg = c?.layout?.itemsTable ? sanitizeContractItemsTableConfigClient(c.layout.itemsTable) : null;
     let basePlainSource = (c && c.contentFormat !== 'richtext') ? ((Array.isArray(c.sections) && c.sections.length && !c.content) ? c.sections : (c.content || '')) : '';
     let baseItemsTableIndices = Array.isArray(c?.layout?.itemsTableIndices) ? [...c.layout.itemsTableIndices] : undefined;
     let itemsTableIndicesSource = '';
     let curSignBlockCfg = c?.layout?.signBlock ? sanitizeContractSignBlockClient(c.layout.signBlock) : getDefaultContractSignBlockClient({ enabled: false });
+    const _resolvePartyRecForSrc = (pt, pid, ok, oid) => {
+      let ept = pt || '', epid = pid || '';
+      if (!epid && oid && ok) {
+        const col = ok === 'sales' ? 'sales' : ok === 'purchase' ? 'purchases' : '';
+        const o = col ? byId(db[col] || [], oid) : null;
+        if (ok === 'sales' && o?.customerId) { ept = 'customer'; epid = o.customerId; }
+        else if (ok === 'purchase' && o?.supplierId) { ept = 'supplier'; epid = o.supplierId; }
+      }
+      const pRec = epid ? byId(ept === 'supplier' ? (db.suppliers || []) : (db.customers || []), epid) : null;
+      return { partyType: ept, partyId: epid, partyRec: pRec };
+    };
+    const _computeAutoSignBlock = (tplCfg, src) => {
+      if (!tplCfg?.enabled) return null;
+      const blankCfg = {
+        ...tplCfg,
+        enabled: true,
+        rows: tplCfg.rows.map(r => ({ ...r, left: '', right: '', leftManual: false, rightManual: false })),
+      };
+      return materializeContractSignBlockClient(blankCfg, src);
+    };
+    const _initPartyInfo = _resolvePartyRecForSrc(c?.partyType || '', c?.partyId || '', c?.orderKind || '', c?.orderId || '');
+    let lastAutoSignBlock = (c && curSignBlockCfg?.enabled) ? _computeAutoSignBlock(curSignBlockCfg, {
+      kind: c?.kind || '',
+      partyType: _initPartyInfo.partyType,
+      company: db.settings || {},
+      party: _initPartyInfo.partyRec || { name: c?.partyName || '' },
+    }) : null;
+    const _buildSourceSnapFromParts = ({ ok = '', oid = '', pt = '', pid = '', partyName = '', amount = 0, currency = '', contractNo = '' } = {}) => {
+      const col = ok === 'sales' ? 'sales' : ok === 'purchase' ? 'purchases' : ok === 'grain' ? 'grainDocs' : '';
+      const o = col && oid ? byId(db[col] || [], oid) : null;
+      const resolvedP = _resolvePartyRecForSrc(pt, pid, ok, oid);
+      return buildContractSourceSnapClient({
+        partyRec: resolvedP.partyRec,
+        partyName: partyName || resolvedP.partyRec?.name || '',
+        orderRec: o,
+        orderKind: ok,
+        amount,
+        currency: currency || _ctCurOf(ok, oid),
+        contractNo,
+      });
+    };
+    const origSourceSnap = c ? _buildSourceSnapFromParts({
+      ok: c.orderKind || '',
+      oid: c.orderId || '',
+      pt: c.partyType || '',
+      pid: c.partyId || '',
+      partyName: c.partyName || '',
+      amount: Number(c.amount || 0),
+      currency: c.currency || initCur,
+      contractNo: c.no || '',
+    }) : null;
+    let prevSourceSnap = origSourceSnap;
+    const _buildCurrentSourceSnap = () => {
+      const [ok, oid] = $('#ctOrd')?.value ? split($('#ctOrd').value) : ['', ''];
+      const [pt, pid] = $('#ctPartyRef')?.value ? split($('#ctPartyRef').value) : ['', ''];
+      return _buildSourceSnapFromParts({
+        ok, oid, pt, pid,
+        partyName: $('#ctParty')?.value?.trim() || '',
+        amount: +($('#ctAmt')?.value) || 0,
+        currency: _ctCurOf(ok, oid),
+        contractNo: c?.no || '',
+      });
+    };
+    const _hasSourceChangedFromOrig = () => {
+      if (!c) return false;
+      const [ok, oid] = $('#ctOrd')?.value ? split($('#ctOrd').value) : ['', ''];
+      const [pt, pid] = $('#ctPartyRef')?.value ? split($('#ctPartyRef').value) : ['', ''];
+      const curAmt = +($('#ctAmt')?.value) || 0;
+      const curCur = _ctCurOf(ok, oid);
+      return (
+        String(c.orderKind || '') !== String(ok || '') ||
+        String(c.orderId || '') !== String(oid || '') ||
+        String(c.partyType || '') !== String(pt || '') ||
+        String(c.partyId || '') !== String(pid || '') ||
+        String(c.partyName || '') !== String($('#ctParty')?.value?.trim() || '') ||
+        Number(c.amount || 0) !== curAmt ||
+        String(c.kind || '') !== String($('#ctKind')?.value || '') ||
+        String(c.date || '') !== String($('#ctDate')?.value || '') ||
+        String(c.currency || 'CNY').trim().toUpperCase() !== curCur
+      );
+    };
     let ctSignOpen = !!curSignBlockCfg.enabled;
     const _resolvedPlainIndices = () => {
       if (bodyMode === 'richtext' || !curItemsTableCfg || !Array.isArray(baseItemsTableIndices)) return undefined;
@@ -27758,29 +27886,200 @@ function pageContracts() {
       });
     };
     _renderCtSignEd();
+    let plainVarLibCtrl = null;
+    const _resolveLiveContractForView = () => {
+      const lay = _curLayoutObj();
+      const [orderKind, orderId] = $('#ctOrd').value ? split($('#ctOrd').value) : ['', ''];
+      const [partyType, partyId] = $('#ctPartyRef').value ? split($('#ctPartyRef').value) : ['', ''];
+      const liveNo = c ? c.no : '保存后生成';
+      const { vars, itemsTableHtml } = buildContractVarsFromSelection({
+        kind: $('#ctKind')?.value || '',
+        partyType, partyId, partyName: $('#ctParty').value.trim(),
+        orderKind, orderId, amount: +$('#ctAmt').value || 0,
+        currency: _ctCurOf(orderKind, orderId),
+        date: $('#ctDate').value || today(), no: liveNo,
+        itemsTableConfig: curItemsTableCfg,
+      });
+      if (bodyMode === 'richtext') {
+        const rawHtml = richCtrl.getHtml();
+        if (!isLocked && /\{\{/.test(normalizeSplitTemplateVarsClient(rawHtml))) {
+          const sub = substituteContractHtmlClient(rawHtml, vars, itemsTableHtml);
+          const resolvedHtml = String(sub.html || '').replace(/\{\{合同编号\}\}/g, esc(liveNo));
+          return { docObj: { contentFormat: 'richtext', contentHtml: resolvedHtml }, layout: lay };
+        }
+        return { docObj: { contentFormat: 'richtext', contentHtml: rawHtml }, layout: lay };
+      }
+      const rawText = $('#ctBodyIn').value;
+      if (!isLocked && /\{\{[A-Za-z0-9_\u4e00-\u9fa5]+\}\}/.test(rawText)) {
+        const subPlain = substituteContractPlainTextClient(rawText, vars);
+        const resolvedText = subPlain.content.replace(/\{\{合同编号\}\}/g, liveNo).replace(/(合同编号[：:]\s*)自动生成/g, '$1' + liveNo);
+        const viewLay = (rawText.includes('{{itemsTable}}') && curItemsTableCfg)
+          ? { ...lay, itemsTableIndices: subPlain.itemsTableIndices }
+          : lay;
+        return { docObj: { contentFormat: 'text', content: resolvedText }, layout: viewLay };
+      }
+      return { docObj: { contentFormat: 'text', content: rawText }, layout: lay };
+    };
+    const _notifySourceChanged = () => {
+      if (isLocked) return;
+      const hintEl = $('#ctSyncHint');
+      if (!hintEl) return;
+      const rawBody = bodyMode === 'richtext' ? richCtrl.getHtml() : ($('#ctBodyIn')?.value || '');
+      const curPlain = bodyMode === 'richtext' ? richCtrl.getText() : rawBody;
+      const hasBody = !!curPlain.trim();
+      if (!hasBody) { hintEl.style.display = 'none'; return; }
+      const hasVars = bodyMode === 'richtext'
+        ? /\{\{/.test(normalizeSplitTemplateVarsClient(rawBody))
+        : /\{\{[A-Za-z0-9_\u4e00-\u9fa5]+\}\}/.test(rawBody);
+      const compareSnap = origSourceSnap || prevSourceSnap;
+      const staleHits = compareSnap ? detectStaleContractValuesClient(curPlain, compareSnap, _buildCurrentSourceSnap()) : [];
+      hintEl.style.display = '';
+      if (staleHits.length) {
+        hintEl.style.color = '#b45309';
+        const desc = staleHits.slice(0, 6).map(h => `${h.label}「${h.oldValue}」→ 建议替换为 ${h.suggestedVar}`).join('；');
+        hintEl.textContent = `检测到正文中仍残留原固定文本（${desc}）。为避免覆盖手工条款，系统不会自动改写这些文字；请先人工核对或替换为变量占位符。`;
+      } else if (hasVars) {
+        hintEl.style.color = '#2563eb';
+        hintEl.textContent = '关联单据、往来单位或金额已更新，正文中的变量占位符将在预览、导出 Word 与保存合同时自动按最新值解析。';
+      } else if (_hasSourceChangedFromOrig() || !c) {
+        hintEl.style.color = '#b45309';
+        hintEl.textContent = '关联单据、往来单位或合同金额已变更；为避免覆盖手工条款，正文内容不会自动改写。如需更新正文中的金额或单位信息，请手动核对或重新套用模板。';
+      } else {
+        hintEl.style.display = 'none';
+      }
+    };
+    const _syncSignBlockForSource = () => {
+      if (!isDraftEdit || !curSignBlockCfg?.enabled) return;
+      const [orderKind, orderId] = $('#ctOrd').value ? split($('#ctOrd').value) : ['', ''];
+      const [pt0, pid0] = $('#ctPartyRef').value ? split($('#ctPartyRef').value) : ['', ''];
+      const rp = _resolvePartyRecForSrc(pt0, pid0, orderKind, orderId);
+      const nextAuto = _computeAutoSignBlock(curSignBlockCfg, {
+        kind: $('#ctKind')?.value || '',
+        partyType: rp.partyType,
+        company: db.settings || {},
+        party: rp.partyRec || { name: $('#ctParty').value.trim() },
+      });
+      if (!nextAuto) return;
+      const prevRows = Array.isArray(lastAutoSignBlock?.rows) ? lastAutoSignBlock.rows : [];
+      const mergedRows = curSignBlockCfg.rows.map((row, idx) => {
+        const prev = prevRows[idx] || {};
+        const auto = nextAuto.rows[idx] || {};
+        const isManualSlot = !!(row.isStamp || row.key === 'stamp' || row.key === 'signDate' || /盖章|日期/.test(String(row.label || '')));
+        const keepOrUpdate = side => {
+          const curVal = String(row[side] || '');
+          const prevVal = String(prev[side] || '');
+          if (row[side + 'Manual'] === true) return curVal;
+          if (isManualSlot && curVal) return curVal;
+          if (curVal && curVal !== prevVal) return curVal;
+          return String(auto[side] || '');
+        };
+        return { ...row, left: keepOrUpdate('left'), right: keepOrUpdate('right') };
+      });
+      curSignBlockCfg = { ...curSignBlockCfg, rows: mergedRows };
+      lastAutoSignBlock = JSON.parse(JSON.stringify(nextAuto));
+      _renderCtSignEd();
+    };
     const richCtrl = mountContractRichEditor($('#ctRichBox'), {
-      initialHtml: c?.contentHtml || '',
+      initialHtml: initRichHtml,
       warnings: c?.richWarnings || [],
       readOnly: isLocked,
+      getKind: () => $('#ctKind')?.value || '销售合同',
       onConvertPlain: text => {
         if (!confirm('转为纯文本将丢弃表格、字号、图片等富文本样式，是否继续？')) return;
         $('#ctBodyIn').value = text;
         setBodyMode('text');
       },
-      onPreview: html => {
-        const lay = _curLayoutObj();
-        printFrame(c ? c.no : ($('#ctTitle').value.trim() || '合同预览'), `<div class="s-title"><h1>${esc($('#ctTitle').value.trim() || '合同预览')}</h1><div class="s-head">合同编号：${esc(c ? c.no : '保存后生成')} · 签订日期：${esc($('#ctDate').value || today())}</div></div><div style="margin-top:16px">${renderContractDocHtml({ contentFormat: 'richtext', contentHtml: html }, lay)}</div>${_contractSignFooterHtml({ ...(c || {}), partyName: $('#ctParty').value.trim() }, lay)}`, 'a4');
+      onPreview: () => {
+        const { docObj, layout: lay } = _resolveLiveContractForView();
+        printFrame(c ? c.no : ($('#ctTitle').value.trim() || '合同预览'), `<div class="s-title"><h1>${esc($('#ctTitle').value.trim() || '合同预览')}</h1><div class="s-head">合同编号：${esc(c ? c.no : '保存后生成')} · 签订日期：${esc($('#ctDate').value || today())}</div></div><div style="margin-top:16px">${renderContractDocHtml(docObj, lay)}</div>${_contractSignFooterHtml({ ...(c || {}), partyName: $('#ctParty').value.trim() }, lay)}`, 'a4');
       }
     });
+    if ($('#ctPlainVarLib') && typeof mountContractVarLibrary === 'function') {
+      plainVarLibCtrl = mountContractVarLibrary($('#ctPlainVarLib'), {
+        boxed: true,
+        collapsed: true,
+        readOnly: isLocked,
+        getKind: () => $('#ctKind')?.value || '销售合同',
+        onInsert: tok => {
+          const ta = $('#ctBodyIn');
+          if (!ta || isLocked) return;
+          const s = ta.selectionStart ?? ta.value.length, e = ta.selectionEnd ?? ta.value.length;
+          ta.value = ta.value.slice(0, s) + tok + ta.value.slice(e);
+          ta.focus();
+          ta.selectionStart = ta.selectionEnd = s + tok.length;
+        }
+      });
+    }
     if (isLocked) $('#ctBodyIn').readOnly = true;
+    const origPartyRefChange = $('#ctPartyRef').onchange;
+    $('#ctPartyRef').onchange = () => {
+      if (origPartyRefChange) origPartyRefChange();
+      _syncSignBlockForSource();
+      _notifySourceChanged();
+    };
+    $('#ctOrd').onchange = () => {
+      if (isLocked) return;
+      const val = $('#ctOrd').value;
+      const [ok, oid] = val ? split(val) : ['', ''];
+      const curNow = _ctCurOf(ok, oid);
+      if ($('#ctAmtLbl')) $('#ctAmtLbl').textContent = `合同金额（${_ctCurLabel(curNow)}）`;
+      if (val) {
+        const ordCol = ok === 'sales' ? 'sales' : ok === 'purchase' ? 'purchases' : ok === 'grain' ? 'grainDocs' : '';
+        const o = ordCol && oid ? byId(db[ordCol] || [], oid) : null;
+        if (o) {
+          const ordAmt = ok === 'grain' ? Number(o.amount || 0) : orderTotal(o);
+          if (Number.isFinite(ordAmt)) {
+            const cCents = globalThis.XerpContractVars?.toCanonicalCents?.(ordAmt);
+            $('#ctAmt').value = cCents != null ? (cCents / 100).toFixed(2) : (+ordAmt).toFixed(2);
+          }
+          if (ok === 'sales' && o.customerId) {
+            const p = byId(db.customers || [], o.customerId);
+            if (p) {
+              const refVal = 'customer|' + p.id;
+              if ([...$('#ctPartyRef').options].some(opt => opt.value === refVal)) $('#ctPartyRef').value = refVal;
+              $('#ctParty').value = p.name;
+            }
+          } else if (ok === 'purchase' && o.supplierId) {
+            const p = byId(db.suppliers || [], o.supplierId);
+            if (p) {
+              const refVal = 'supplier|' + p.id;
+              if ([...$('#ctPartyRef').options].some(opt => opt.value === refVal)) $('#ctPartyRef').value = refVal;
+              $('#ctParty').value = p.name;
+            }
+          } else if (ok === 'grain') {
+            if (o.partyId) {
+              const pType = o.dir === 'out' ? 'customer' : 'supplier';
+              const refVal = pType + '|' + o.partyId;
+              if ([...$('#ctPartyRef').options].some(opt => opt.value === refVal)) $('#ctPartyRef').value = refVal;
+            }
+            if (o.farmerName) $('#ctParty').value = o.farmerName;
+          }
+        }
+      }
+      _syncSignBlockForSource();
+      _notifySourceChanged();
+    };
+    $('#ctAmt').addEventListener('change', _notifySourceChanged);
+    $('#ctAmt').addEventListener('input', _notifySourceChanged);
+    $('#ctParty').addEventListener('change', () => { _syncSignBlockForSource(); _notifySourceChanged(); });
+    $('#ctKind').onchange = () => {
+      if (plainVarLibCtrl && plainVarLibCtrl.refreshInfo) plainVarLibCtrl.refreshInfo();
+      if (richCtrl && richCtrl.refreshVarInfo) richCtrl.refreshVarInfo();
+      _syncSignBlockForSource();
+      _notifySourceChanged();
+    };
     const setBodyMode = m => {
       bodyMode = m === 'richtext' ? 'richtext' : 'text';
       $('#ctModeText').classList.toggle('active', bodyMode === 'text');
       $('#ctModeRich').classList.toggle('active', bodyMode === 'richtext');
+      if ($('#ctPlainVarLib')) $('#ctPlainVarLib').style.display = bodyMode === 'text' ? '' : 'none';
       $('#ctBodyIn').style.display = bodyMode === 'text' ? '' : 'none';
       $('#ctRichBox').style.display = bodyMode === 'richtext' ? '' : 'none';
     };
     setBodyMode(bodyMode);
+    if (isDraftEdit && ((bodyMode === 'richtext' && c?.draftSourceHtml) || (bodyMode !== 'richtext' && c?.draftSource))) {
+      _notifySourceChanged();
+    }
     $('#ctModeText').onclick = () => {
       if (isLocked) return;
       if (bodyMode === 'richtext' && richCtrl.getHtml().trim()) {
@@ -27798,13 +28097,13 @@ function pageContracts() {
       richCtrl.focus();
     };
     $('#ctPreviewBtn').onclick = () => {
-      const lay = _curLayoutObj();
+      const { docObj, layout: lay } = _resolveLiveContractForView();
       const titleText = $('#ctTitle').value.trim() || '合同预览';
-      const docObj = bodyMode === 'richtext' ? { contentFormat: 'richtext', contentHtml: richCtrl.getHtml() } : { contentFormat: 'text', content: $('#ctBodyIn').value };
       printFrame(c ? c.no : titleText, `<div class="s-title"><h1>${esc(titleText)}</h1><div class="s-head">合同编号：${esc(c ? c.no : '保存后生成')} · 签订日期：${esc($('#ctDate').value || today())}</div></div><div style="margin-top:16px">${renderContractDocHtml(docObj, lay)}</div>${_contractSignFooterHtml({ ...(c || {}), partyName: $('#ctParty').value.trim() }, lay)}`, 'a4');
     };
     $('#ctWordBtn').onclick = () => {
-      const lay = _curLayoutObj();
+      const [orderKind, orderId] = $('#ctOrd').value ? split($('#ctOrd').value) : ['', ''];
+      const { docObj: resolvedBody, layout: lay } = _resolveLiveContractForView();
       const titleText = $('#ctTitle').value.trim() || '合同预览';
       const docObj = {
         ...(c || {}),
@@ -27812,9 +28111,10 @@ function pageContracts() {
         no: c ? c.no : '',
         date: $('#ctDate').value || today(),
         partyName: $('#ctParty').value.trim(),
-        ...(bodyMode === 'richtext' ? { contentFormat: 'richtext', contentHtml: richCtrl.getHtml() } : { contentFormat: 'text', content: $('#ctBodyIn').value }),
+        currency: _ctCurOf(orderKind, orderId),
+        ...resolvedBody,
       };
-      const useSections = (bodyMode === 'text' && $('#ctBodyIn').value === (c?.content || '') && Array.isArray(c?.sections) && c.sections.length) ? c.sections : null;
+      const useSections = (bodyMode === 'text' && resolvedBody.content === (c?.content || '') && Array.isArray(c?.sections) && c.sections.length) ? c.sections : null;
       exportContractWord(docObj, lay, useSections);
     };
     $('#ctSaveAsTpl').onclick = async () => {
@@ -27822,11 +28122,53 @@ function pageContracts() {
       const tplName = prompt('请输入可复用合同模板名称：', defName);
       if (!tplName || !tplName.trim()) return;
       const kind = $('#ctKind').value;
-      const blankSign = curSignBlockCfg?.enabled ? { ...curSignBlockCfg, rows: curSignBlockCfg.rows.map(r => ({ ...r, left: '', right: '' })) } : null;
+      const blankSign = curSignBlockCfg?.enabled ? { ...curSignBlockCfg, rows: curSignBlockCfg.rows.map(({ leftManual: _lm, rightManual: _rm, ...r }) => ({ ...r, left: '', right: '' })) } : null;
       const layObj = { columns: Number($('#ctCols')?.value || 1), ...(curItemsTableCfg ? { itemsTable: curItemsTableCfg } : {}), ...(blankSign ? { signBlock: blankSign } : {}) };
-      const payload = bodyMode === 'richtext'
-        ? { name: tplName.trim(), kind, bodyFormat: 'richtext', bodyHtml: richCtrl.getHtml(), body: richCtrl.getText(), layout: layObj }
-        : { name: tplName.trim(), kind, bodyFormat: 'text', body: $('#ctBodyIn').value, layout: layObj };
+      const varRe = /\{\{[A-Za-z0-9_\u4e00-\u9fa5]+\}\}/;
+      const curSourceSnap = _buildCurrentSourceSnap();
+      const _collectTemplateHits = txt => {
+        const seen = new Set(), out = [];
+        for (const snap of [curSourceSnap, origSourceSnap]) {
+          if (!snap) continue;
+          for (const h of detectTemplateConcreteValuesClient(txt, snap)) {
+            if (!seen.has(h.value)) { seen.add(h.value); out.push(h); }
+          }
+        }
+        return out;
+      };
+      const extractTplPlain = (htmlStr, fallback) => {
+        if (typeof sanitizeContractHtmlClient === 'function') {
+          const d = document.createElement('div');
+          d.innerHTML = sanitizeContractHtmlClient(htmlStr).html;
+          return (d.textContent || '').trim();
+        }
+        return fallback;
+      };
+      let payload;
+      if (bodyMode === 'richtext') {
+        const curHtml = richCtrl.getHtml();
+        const curHasVars = /\{\{/.test(normalizeSplitTemplateVarsClient(curHtml));
+        const reuseDraftSourceHtml = !curHasVars && !!c?.draftSourceHtml && curHtml.trim() === String(c?.contentHtml || '').trim();
+        const srcHtml = reuseDraftSourceHtml ? c.draftSourceHtml : curHtml;
+        const tplText = reuseDraftSourceHtml ? extractTplPlain(c.draftSourceHtml, richCtrl.getText()) : richCtrl.getText();
+        const concreteHits = _collectTemplateHits(tplText);
+        if (concreteHits.length) {
+          const detail = concreteHits.slice(0, 8).map(h => `• ${h.label}：${h.value}（建议替换为 ${h.suggestedVar}）`).join('\n');
+          if (!confirm(`检测到模板正文中仍包含具体业务信息，建议先替换为变量占位符，以免后续套用泄露客户或单据信息：\n${detail}\n\n仍要原样另存为模板吗？`)) return;
+        }
+        payload = { name: tplName.trim(), kind, bodyFormat: 'richtext', bodyHtml: srcHtml, body: tplText, layout: layObj };
+      } else {
+        const curText = $('#ctBodyIn').value;
+        const curHasVars = varRe.test(curText);
+        const reuseDraftSource = !curHasVars && !!c?.draftSource && curText.trim() === String(c?.content || '').trim();
+        const srcText = reuseDraftSource ? c.draftSource : curText;
+        const concreteHits = _collectTemplateHits(srcText);
+        if (concreteHits.length) {
+          const detail = concreteHits.slice(0, 8).map(h => `• ${h.label}：${h.value}（建议替换为 ${h.suggestedVar}）`).join('\n');
+          if (!confirm(`检测到模板正文中仍包含具体业务信息，建议先替换为变量占位符，以免后续套用泄露客户或单据信息：\n${detail}\n\n仍要原样另存为模板吗？`)) return;
+        }
+        payload = { name: tplName.trim(), kind, bodyFormat: 'text', body: srcText, layout: layObj };
+      }
       try {
         await api('POST', '/api/contract-tpls', payload);
         await reload();
@@ -27849,33 +28191,35 @@ function pageContracts() {
           company: db.settings || {},
           party: pRec || { name: $('#ctParty').value.trim() },
         }) || getDefaultContractSignBlockClient({ enabled: false });
+        lastAutoSignBlock = curSignBlockCfg?.enabled ? _computeAutoSignBlock(tp.layout.signBlock, {
+          kind: $('#ctKind').value,
+          partyType,
+          company: db.settings || {},
+          party: pRec || { name: $('#ctParty').value.trim() },
+        }) : null;
         ctSignOpen = true;
       } else {
         curSignBlockCfg = getDefaultContractSignBlockClient({ enabled: false });
+        lastAutoSignBlock = null;
         ctSignOpen = false;
       }
       _renderCtSignEd();
-      const { vars, itemsTableHtml } = buildContractVarsFromSelection({
-        partyType, partyId, partyName: $('#ctParty').value.trim(),
-        orderKind, orderId, amount: +$('#ctAmt').value || 0,
-        date: $('#ctDate').value || today(), no: c ? c.no : '{{合同编号}}',
-        itemsTableConfig: curItemsTableCfg,
-      });
       if (tp.bodyFormat === 'richtext' && tp.bodyHtml) {
-        const sub = substituteContractHtmlClient(tp.bodyHtml, vars, itemsTableHtml);
         setBodyMode('richtext');
-        richCtrl.setHtml(sub.html, sub.warnings);
-        $('#ctBodyIn').value = sub.text;
+        richCtrl.setHtml(String(tp.bodyHtml), []);
+        $('#ctBodyIn').value = String(tp.body || '');
         baseItemsTableIndices = undefined;
         itemsTableIndicesSource = '';
       } else {
         setBodyMode('text');
-        const subPlain = substituteContractPlainTextClient(String(tp.body || ''), vars);
-        $('#ctBodyIn').value = subPlain.content;
-        basePlainSource = subPlain.content;
-        baseItemsTableIndices = curItemsTableCfg ? subPlain.itemsTableIndices : undefined;
+        const rawTplBody = String(tp.body || '');
+        $('#ctBodyIn').value = rawTplBody;
+        basePlainSource = rawTplBody;
+        baseItemsTableIndices = undefined;
         itemsTableIndicesSource = 'template';
       }
+      prevSourceSnap = _buildCurrentSourceSnap();
+      _notifySourceChanged();
     };
     $('#ctSave').onclick = () => {
       const [orderKind, orderId] = $('#ctOrd').value ? split($('#ctOrd').value) : ['', ''];
@@ -27884,10 +28228,19 @@ function pageContracts() {
         : { contentFormat: 'text', content: $('#ctBodyIn').value };
       const reqPayload = {
         partyType:$('#ctPartyRef').value?split($('#ctPartyRef').value)[0]:'',partyId:$('#ctPartyRef').value?split($('#ctPartyRef').value)[1]:'',version:c?.version,title: $('#ctTitle').value.trim(), kind: $('#ctKind').value, category: $('#ctCat') ? $('#ctCat').value.trim() : '', partyName: $('#ctParty').value.trim(),
-        timing:$('#ctTiming').value,amount: +$('#ctAmt').value || 0, orderKind, orderId, tplId: $('#ctTpl').value,
+        timing:$('#ctTiming').value,amount: +$('#ctAmt').value || 0, currency: _ctCurOf(orderKind, orderId), orderKind, orderId, tplId: $('#ctTpl').value,
         date: $('#ctDate').value || today(), status: $('#ctSt').value, ...bodyPayload,
         layout: { columns: Number($('#ctCols')?.value || 1) }
       };
+      if (isDraftEdit && c && _hasSourceChangedFromOrig()) {
+        const curPlainCheck = bodyMode === 'richtext' ? richCtrl.getText() : $('#ctBodyIn').value;
+        const staleHits = detectStaleContractValuesClient(curPlainCheck, origSourceSnap, _buildCurrentSourceSnap());
+        if (staleHits.length) {
+          const detail = staleHits.slice(0, 6).map(h => `• ${h.label}：${h.oldValue}（建议替换为 ${h.suggestedVar}）`).join('\n');
+          if (!confirm(`检测到合同正文仍残留原单据/原往来固定文本，系统不会猜测改写手工条款：\n${detail}\n\n确认已人工核对无误并继续保存吗？`)) return;
+          reqPayload.confirmStaleValues = true;
+        }
+      }
       if (curItemsTableCfg) {
         reqPayload.layout.itemsTable = curItemsTableCfg;
         if (bodyMode !== 'richtext') {
@@ -37585,16 +37938,20 @@ function resolveContractTableColumnsClient(itemsTableConfig, { showDocNo = false
 function formatContractItemCellClient(it, colKey, rowIdx, { legacy = false } = {}) {
   const empty = legacy ? '-' : '—';
   const safeStr = v => { const s = String(v ?? '').trim(); return s || empty; };
+  const _toFixed2 = v => {
+    const c = globalThis.XerpContractVars?.toCanonicalCents?.(v);
+    return c == null ? Number(v || 0).toFixed(2) : (c / 100).toFixed(2);
+  };
   switch (colKey) {
     case 'idx': return String(rowIdx + 1);
     case 'name': return String(it?.name || '');
     case 'spec': return safeStr(it?.spec);
     case 'qty': return String(it?.qty ?? '');
     case 'unit': return String(it?.unit || '');
-    case 'price': return Number(it?.price || 0).toFixed(2);
+    case 'price': return _toFixed2(it?.price || 0);
     case 'amount': {
       const qty = Number(it?.qty || 0), price = Number(it?.price || 0);
-      return (it?.amount != null ? Number(it.amount) : (qty * price - Number(it?.lineDiscount || 0))).toFixed(2);
+      return _toFixed2(it?.amount != null ? Number(it.amount) : (qty * price - Number(it?.lineDiscount || 0)));
     }
     case 'sku': return safeStr(it?.sku);
     case 'category': return safeStr(it?.category);
@@ -37675,7 +38032,8 @@ function sanitizeContractSignBlockClient(raw) {
     let key = String(r.key || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32) || `row_${i + 1}`;
     if (seen.has(key)) { let n = 2; while (seen.has(`${key}_${n}`)) n++; key = `${key}_${n}`.slice(0, 32); }
     seen.add(key);
-    rows.push({ key, label: cleanTxt(r.label, 30) || '自定义项', left: cleanTxt(r.left, 200), right: cleanTxt(r.right, 200), ...(r.isStamp || key === 'stamp' ? { isStamp: true } : {}) });
+    const leftVal = cleanTxt(r.left, 200), rightVal = cleanTxt(r.right, 200);
+    rows.push({ key, label: cleanTxt(r.label, 30) || '自定义项', left: leftVal, right: rightVal, ...(r.isStamp || key === 'stamp' ? { isStamp: true } : {}), ...(r.leftManual && leftVal ? { leftManual: true } : {}), ...(r.rightManual && rightVal ? { rightManual: true } : {}) });
   }
   return {
     enabled: !!raw.enabled,
@@ -37687,6 +38045,180 @@ function sanitizeContractSignBlockClient(raw) {
 function resolveContractTaxNoClient(obj) {
   const o = obj && typeof obj === 'object' ? obj : {};
   return String(o.taxId || '').trim();
+}
+function stripContractPlaceholdersClient(text) {
+  return String(text || '').replace(/\{\{[^{}\n]{1,64}\}\}/g, ' ');
+}
+function buildContractSourceSnapClient({ partyRec = null, partyName = '', orderRec = null, orderKind = '', amount = 0, currency = 'CNY', contractNo = '', deliveryTerm = undefined } = {}) {
+  const normCur = String(currency || 'CNY').trim().toUpperCase() || 'CNY';
+  const cv = globalThis.XerpContractVars;
+  const amtCents = cv?.toCanonicalCents ? cv.toCanonicalCents(amount) : Math.round((Number(amount) || 0) * 100);
+  const safeAmt = amtCents == null ? 0 : amtCents / 100;
+  const effDelivery = deliveryTerm !== undefined
+    ? String(deliveryTerm || '').trim()
+    : ((orderKind === 'sales' && orderRec)
+      ? resolveContractDeliveryTermClient([{ no: orderRec.no, deliveryTerm: orderRec.deliveryTerm || '' }])
+      : '');
+  return {
+    partyName: String(partyName || partyRec?.name || '').trim(),
+    invoiceTitle: String(partyRec?.invoiceTitle || '').trim(),
+    taxId: resolveContractTaxNoClient(partyRec),
+    orderNo: String(orderRec?.no || '').trim(),
+    deliveryTerm: effDelivery,
+    contractNo: String(contractNo || '').trim(),
+    amount: safeAmt,
+    currency: normCur,
+    amountText: safeAmt > 0 ? (cv?.formatCurrencyAmount ? cv.formatCurrencyAmount(safeAmt, normCur) : `${normCur} ${safeAmt.toFixed(2)}`) : '',
+    amountCommas: safeAmt > 0 ? (cv?.formatNumberWithCommas ? cv.formatNumberWithCommas(safeAmt) : safeAmt.toFixed(2)) : '',
+    amountFixed2: safeAmt > 0 ? safeAmt.toFixed(2) : '',
+    amountUpper: safeAmt > 0 ? (cv?.formatContractAmountUpper ? cv.formatContractAmountUpper(safeAmt, normCur) : '') : '',
+    orderAddress: String(orderRec?.address || '').trim(),
+    regAddress: String(partyRec?.regAddress || '').trim(),
+    contactAddress: String(partyRec?.address || '').trim(),
+    address: String(orderRec?.address || partyRec?.regAddress || partyRec?.address || '').trim(),
+    bankAccount: String(partyRec?.bankAccount || '').trim(),
+  };
+}
+function classifyContractAddressRoleClient(text, matchIdx) {
+  const s = String(text || '');
+  const idx = Math.max(0, Number(matchIdx) || 0);
+  const lineStart = Math.max(s.lastIndexOf('\n', idx - 1), s.lastIndexOf('\r', idx - 1)) + 1;
+  const rawPrefix = s.slice(Math.max(lineStart, idx - 64), idx);
+  const clause = rawPrefix.split(/[，,。；;]/).pop() || '';
+  const segs = clause.split(/[|\t]/);
+  let labelPart = segs[segs.length - 1] || '';
+  const cleanSep = x => String(x || '').replace(/[\s:：|\t\-—–·「『“"【\[（(]+$/g, '').trim();
+  if (!cleanSep(labelPart) && segs.length >= 2) {
+    for (let i = segs.length - 2; i >= 0; i--) {
+      const c = cleanSep(segs[i]);
+      if (c) { labelPart = c; break; }
+    }
+  } else {
+    labelPart = cleanSep(labelPart);
+  }
+  if (!labelPart) return 'unknown';
+  if (/(?:订单|交货|收货|送货|到货|配送|发货|交付|提货|物流)(?:详细)?(?:地址|地点|仓库?|位置)[为是在于到至]?$|(?:交货至|送货至|收货至|发往|运至|送至|交至)$/.test(labelPart)) return 'orderAddress';
+  if (/(?:工商|企业|公司|营业执照|税务|开票)?(?:注册|登记|开票)(?:详细)?(?:地址|地点)[为是在]?$/.test(labelPart)) return 'regAddress';
+  if (/(?:联系|通讯|通信|办公|经营|住所|居住|门店|公司办公)(?:详细)?(?:地址|地点)[为是在]?$/.test(labelPart)) return 'contactAddress';
+  return 'unknown';
+}
+function detectStaleContractValuesClient(plainBody, prevSnap, nextSnap) {
+  if (!prevSnap || typeof prevSnap !== 'object') return [];
+  const next = nextSnap && typeof nextSnap === 'object' ? nextSnap : {};
+  const stripped = stripContractPlaceholdersClient(plainBody);
+  if (!stripped.trim()) return [];
+  const cv = globalThis.XerpContractVars;
+  const hits = [], seenVals = new Set();
+  const addHit = (field, label, oldValue, newValue, suggestedVar) => {
+    const ov = String(oldValue || '').trim(), nv = String(newValue || '').trim();
+    if (ov.length < 2 || ov === nv || (nv && nv.includes(ov)) || seenVals.has(ov)) return;
+    if (!stripped.includes(ov)) return;
+    seenVals.add(ov);
+    hits.push({ field, label, oldValue: ov, newValue: nv, suggestedVar });
+  };
+  [['partyName','对方单位','{{buyerName}}/{{sellerName}}'],['invoiceTitle','开票抬头','{{buyerName}}/{{sellerName}}'],['taxId','税号','{{buyerTaxNo}}/{{sellerTaxNo}}'],['orderNo','关联单号','{{orderNo}}'],['deliveryTerm','交货时间','{{deliveryTerm}}'],['bankAccount','银行账号','{{buyerBankAccount}}/{{sellerBankAccount}}']].forEach(([f,l,sv]) => addHit(f, l, prevSnap[f], next[f], sv));
+  const typedAddrMeta = [
+    { field: 'regAddress', label: '注册地址', suggestedVar: '{{buyerAddress}}/{{sellerAddress}}' },
+    { field: 'contactAddress', label: '联系地址', suggestedVar: '{{buyerAddress}}/{{sellerAddress}}' },
+    { field: 'orderAddress', label: '订单交货地址', suggestedVar: '{{partyAddress}}/{{buyerAddress}}' },
+  ];
+  const hasAnyPrevTyped = typedAddrMeta.some(m => String(prevSnap[m.field] || '').trim().length > 0);
+  if (hasAnyPrevTyped) {
+    const changedByVal = new Map();
+    for (const m of typedAddrMeta) {
+      const ov = String(prevSnap[m.field] || '').trim();
+      const nv = String(next[m.field] || '').trim();
+      if (ov.length < 2 || ov === nv || (nv && nv.includes(ov))) continue;
+      if (!changedByVal.has(ov)) changedByVal.set(ov, []);
+      changedByVal.get(ov).push(m);
+    }
+    for (const [ov, changedRoles] of changedByVal.entries()) {
+      if (seenVals.has(ov)) continue;
+      const occs = [];
+      let pos = 0;
+      while ((pos = stripped.indexOf(ov, pos)) !== -1) { occs.push(pos); pos += Math.max(1, ov.length); }
+      if (!occs.length) continue;
+      const unchangedNextRoles = typedAddrMeta.filter(m => {
+        const v = String(next[m.field] || '').trim();
+        return v && (v === ov || v.includes(ov));
+      });
+      const occRoles = occs.map(i => classifyContractAddressRoleClient(stripped, i));
+      const changedFieldSet = new Set(changedRoles.map(r => r.field));
+      const matchedChangedField = occRoles.find(r => changedFieldSet.has(r));
+      const matchedChangedRole = matchedChangedField ? changedRoles.find(r => r.field === matchedChangedField) : null;
+      const primary = matchedChangedRole || changedRoles[0];
+      if (unchangedNextRoles.length === 0) {
+        seenVals.add(ov);
+        hits.push({ field: primary.field, label: primary.label, oldValue: ov, newValue: String(next[primary.field] || next.address || '').trim(), suggestedVar: primary.suggestedVar });
+      } else if (matchedChangedRole) {
+        seenVals.add(ov);
+        hits.push({ field: matchedChangedRole.field, label: matchedChangedRole.label, oldValue: ov, newValue: String(next[matchedChangedRole.field] || '').trim(), suggestedVar: matchedChangedRole.suggestedVar });
+      } else if (occRoles.some(r => r === 'unknown')) {
+        seenVals.add(ov);
+        hits.push({ field: primary.field, label: `${primary.label}（与${unchangedNextRoles.map(x => x.label).join('/')}相同，请人工核对）`, oldValue: ov, newValue: String(next[primary.field] || '').trim(), suggestedVar: primary.suggestedVar, ambiguousRole: true });
+      }
+    }
+  } else {
+    const legacyOv = String(prevSnap.address || '').trim();
+    const nextAddrPool = [next.address, next.regAddress, next.contactAddress, next.orderAddress].map(v => String(v || '').trim()).filter(Boolean);
+    if (legacyOv.length >= 2 && !seenVals.has(legacyOv) && !nextAddrPool.some(nv => nv === legacyOv || nv.includes(legacyOv)) && stripped.includes(legacyOv)) {
+      seenVals.add(legacyOv);
+      hits.push({ field: 'address', label: '地址', oldValue: legacyOv, newValue: String(next.address || '').trim(), suggestedVar: '{{buyerAddress}}/{{sellerAddress}}' });
+    }
+  }
+  const prevAmtCents = cv?.toCanonicalCents ? cv.toCanonicalCents(prevSnap.amount || 0) : Math.round((Number(prevSnap.amount) || 0) * 100);
+  const nextAmtCents = cv?.toCanonicalCents ? cv.toCanonicalCents(next.amount || 0) : Math.round((Number(next.amount) || 0) * 100);
+  const prevCur = String(prevSnap.currency || 'CNY').trim().toUpperCase(), nextCur = String(next.currency || 'CNY').trim().toUpperCase();
+  if ((prevAmtCents || 0) > 0 && (prevAmtCents !== nextAmtCents || prevCur !== nextCur)) {
+    const nextForms = new Set([next.amountText, next.amountCommas, next.amountFixed2].filter(Boolean));
+    for (const cand of [prevSnap.amountText, prevSnap.amountCommas, prevSnap.amountFixed2]) {
+      const c = String(cand || '').trim();
+      if (c.length >= 2 && !nextForms.has(c) && stripped.includes(c)) {
+        if (!seenVals.has(c)) { seenVals.add(c); hits.push({ field: 'amountText', label: '合同金额', oldValue: c, newValue: String(next.amountText || ''), suggestedVar: '{{amountFormatted}}' }); }
+        break;
+      }
+    }
+    addHit('amountUpper', '金额大写', prevSnap.amountUpper, next.amountUpper, '{{amountUpper}}');
+  }
+  return hits;
+}
+function detectTemplateConcreteValuesClient(plainBody, curSnap) {
+  if (!curSnap || typeof curSnap !== 'object') return [];
+  const stripped = stripContractPlaceholdersClient(plainBody);
+  if (!stripped.trim()) return [];
+  const cv = globalThis.XerpContractVars;
+  const hits = [], seenVals = new Set();
+  const addHit = (field, label, value, suggestedVar) => {
+    const v = String(value || '').trim();
+    if (v.length < 2 || seenVals.has(v)) return;
+    if (field === 'deliveryTerm' && v === '（待确认交货时间，请手工填写）') return;
+    if (!stripped.includes(v)) return;
+    seenVals.add(v);
+    hits.push({ field, label, value: v, suggestedVar });
+  };
+  addHit('partyName','对方单位',curSnap.partyName,'{{buyerName}}/{{sellerName}}');
+  addHit('invoiceTitle','开票抬头',curSnap.invoiceTitle,'{{buyerName}}/{{sellerName}}');
+  addHit('taxId','税号',curSnap.taxId,'{{buyerTaxNo}}/{{sellerTaxNo}}');
+  addHit('orderNo','关联单号',curSnap.orderNo,'{{orderNo}}');
+  addHit('deliveryTerm','交货时间',curSnap.deliveryTerm,'{{deliveryTerm}}');
+  addHit('contractNo','合同编号',curSnap.contractNo,'{{no}}');
+  const amtCents = cv?.toCanonicalCents ? cv.toCanonicalCents(curSnap.amount || 0) : Math.round((Number(curSnap.amount) || 0) * 100);
+  if ((amtCents || 0) > 0) {
+    for (const cand of [curSnap.amountText, curSnap.amountCommas, curSnap.amountFixed2]) {
+      const c = String(cand || '').trim();
+      if (c.length >= 2 && stripped.includes(c)) {
+        if (!seenVals.has(c)) { seenVals.add(c); hits.push({ field: 'amountText', label: '合同金额', value: c, suggestedVar: '{{amountFormatted}}' }); }
+        break;
+      }
+    }
+    addHit('amountUpper','金额大写',curSnap.amountUpper,'{{amountUpper}}');
+  }
+  addHit('address','地址',curSnap.address,'{{buyerAddress}}/{{sellerAddress}}');
+  addHit('regAddress','注册地址',curSnap.regAddress,'{{buyerAddress}}/{{sellerAddress}}');
+  addHit('contactAddress','联系地址',curSnap.contactAddress,'{{buyerAddress}}/{{sellerAddress}}');
+  addHit('orderAddress','订单地址',curSnap.orderAddress,'{{buyerAddress}}/{{sellerAddress}}');
+  addHit('bankAccount','银行账号',curSnap.bankAccount,'{{buyerBankAccount}}/{{sellerBankAccount}}');
+  return hits;
 }
 function materializeContractSignBlockClient(tplSignBlock, { kind = '', partyType = '', company = null, party = null } = {}) {
   if (!tplSignBlock || !tplSignBlock.enabled) return null;
@@ -37709,7 +38241,11 @@ function materializeContractSignBlockClient(tplSignBlock, { kind = '', partyType
     enabled: true, leftTitle: base.leftTitle, rightTitle: base.rightTitle,
     rows: base.rows.map(r => {
       if (r.isStamp || r.key === 'stamp' || r.key === 'signDate') return { ...r, left: r.left || '', right: r.right || '' };
-      if (autoKeys.has(r.key)) return { ...r, left: r.left || leftSide[r.key] || '', right: r.right || rightSide[r.key] || '' };
+      if (autoKeys.has(r.key)) {
+        const { leftManual, rightManual, ...rest } = r;
+        const leftAuto = !rest.left, rightAuto = !rest.right;
+        return { ...rest, left: rest.left || leftSide[rest.key] || '', right: rest.right || rightSide[rest.key] || '', ...(leftManual && !leftAuto ? { leftManual: true } : {}), ...(rightManual && !rightAuto ? { rightManual: true } : {}) };
+      }
       return { ...r, left: r.left || '', right: r.right || '' };
     }),
   };
@@ -37775,10 +38311,10 @@ function mountContractSignBlockEditor(container, { config, open = false, readOnl
     el.oninput = () => { const i = +el.dataset.sbLabel; cfg.rows[i].label = el.value.slice(0, 30) || '自定义项'; emit(); };
   });
   container.querySelectorAll('[data-sb-left]').forEach(el => {
-    el.oninput = () => { const i = +el.dataset.sbLeft; cfg.rows[i].left = el.value.slice(0, 200); emit(); };
+    el.oninput = () => { const i = +el.dataset.sbLeft; cfg.rows[i].left = el.value.slice(0, 200); if (cfg.rows[i].left) cfg.rows[i].leftManual = true; else delete cfg.rows[i].leftManual; emit(); };
   });
   container.querySelectorAll('[data-sb-right]').forEach(el => {
-    el.oninput = () => { const i = +el.dataset.sbRight; cfg.rows[i].right = el.value.slice(0, 200); emit(); };
+    el.oninput = () => { const i = +el.dataset.sbRight; cfg.rows[i].right = el.value.slice(0, 200); if (cfg.rows[i].right) cfg.rows[i].rightManual = true; else delete cfg.rows[i].rightManual; emit(); };
   });
   const addBtn = container.querySelector('[data-sb-add]');
   if (addBtn) addBtn.onclick = () => {
@@ -37878,15 +38414,50 @@ function substituteContractHtmlClient(html, vars={}, itemsTableHtml=''){
   }
   return res;
 }
-function buildContractVarsFromSelection({partyType='',partyId='',partyName='',orderKind='',orderId='',amount=0,date='',no='{{合同编号}}',itemsTableConfig=null}){
-  const pRec=partyId?byId(partyType==='supplier'?db.suppliers:db.customers,partyId):null;
+function buildContractVarsFromSelection({kind='',partyType='',partyId='',partyName='',orderKind='',orderId='',amount=0,currency:explicitCurrency='',date='',no='{{合同编号}}',itemsTableConfig=null}){
   const ordCol=orderKind==='sales'?'sales':orderKind==='purchase'?'purchases':orderKind==='grain'?'grainDocs':'';
   const o=ordCol&&orderId?byId(db[ordCol]||[],orderId):null;
-  const currency=o?.currency||'CNY',label=currency==='CNY'?'元':currency;
+  let effPartyType=partyType, effPartyId=partyId;
+  if(!effPartyId&&o){
+    if(orderKind==='sales'&&o.customerId){effPartyType='customer';effPartyId=o.customerId;}
+    else if(orderKind==='purchase'&&o.supplierId){effPartyType='supplier';effPartyId=o.supplierId;}
+  }
+  const pRec=effPartyId?byId(effPartyType==='supplier'?db.suppliers:db.customers,effPartyId):null;
+  const currency=String(o?(o.currency||'CNY'):(explicitCurrency||'CNY')).trim().toUpperCase()||'CNY';
+  const label=(currency==='CNY'||currency==='RMB')?'元':currency;
   const rawItems=Array.isArray(o?.items)?o.items:(o&&orderKind==='grain'?[{productId:o.productId,qty:o.netWeight,unit:o.weightUnit||o.unit,price:o.unitPrice}]:[]);
   const items=rawItems.map(i=>{const pr=byId(db.products||[],i.productId)||{};return {docNo:o?.no||'',sku:pr.sku||i.sku||'',name:pr.name||i.name||'',spec:pr.spec||i.spec||'',category:pr.category||'',brand:pr.brand||'',color:pr.color||'',barcode:pr.barcode||'',note:orderKind==='grain'?'':(i.note||i.remark||''),unit:i.unit||pr.unit||'',qty:i.uqty??i.qty??0,price:i.uprice??i.price??0,lineDiscount:i.lineDiscount||0};});
   const itemsTable=items.length?renderContractItemsTableMarkdownClient(items,label,{itemsTableConfig}):'';
   const itemsTableHtml=items.length?renderContractItemsTableHtmlClient(items,label,{itemsTableConfig}):'';
+  const itemsText=items.map(i=>[i.name,i.spec,`${i.qty} ${i.unit}`,`${i.price} ${label}`].filter(Boolean).join(' | ')).join('\n');
+  const deliveryTerm=orderKind==='sales'&&o?resolveContractDeliveryTermClient([{no:o.no,deliveryTerm:o.deliveryTerm||''}]):'';
+  const effKind=kind||(orderKind==='purchase'?'采购合同':orderKind==='sales'?'销售合同':effPartyType==='supplier'?'采购合同':'销售合同');
+  if(globalThis.XerpContractVars&&typeof globalThis.XerpContractVars.buildContractVariables==='function'){
+    const vars=globalThis.XerpContractVars.buildContractVariables({
+      kind:effKind,
+      partyType:effPartyType||(orderKind==='purchase'?'supplier':'customer'),
+      company:db.settings||{},
+      party:pRec||{name:partyName||''},
+      partyName:partyName||pRec?.name||'',
+      orders:o?[o]:[],
+      orderAddress:o?.address||'',
+      currency,
+      amount,
+      shippingFee:Number(o?.shippingFee||0),
+      deposit:Number(o?.deposit||0),
+      discount:Number(o?.discount||0),
+      netAmount:o?.taxSummary?.netCents!=null?(o.taxSummary.netCents/100):null,
+      taxAmount:o?.taxSummary?.taxCents!=null?(o.taxSummary.taxCents/100):null,
+      remark:o?.remark||o?.note||'',
+      deliveryTerm,
+      date:date||today(),
+      no:no||'{{合同编号}}',
+      orderNo:o?.no||'',
+      itemsText,
+      itemsTable,
+    });
+    return {vars,itemsTableHtml};
+  }
   const vars={
     currency,company:db.settings?.company||'',party:partyName||pRec?.name||'',
     partyContact:pRec?.contact||'',partyPhone:pRec?.phone||'',partyAddress:o?.address||pRec?.address||'',
@@ -37896,8 +38467,8 @@ function buildContractVarsFromSelection({partyType='',partyId='',partyName='',or
     netAmount:o?.taxSummary?.netCents!=null?(o.taxSummary.netCents/100).toFixed(2):'未明确税务口径',
     taxAmount:o?.taxSummary?.taxCents!=null?(o.taxSummary.taxCents/100).toFixed(2):'未明确税务口径',
     remark:o?.remark||o?.note||'',
-    deliveryTerm:orderKind==='sales'&&o?resolveContractDeliveryTermClient([{no:o.no,deliveryTerm:o.deliveryTerm||''}]):'',
-    items:items.map(i=>[i.name,i.spec,`${i.qty} ${i.unit}`,`${i.price} ${label}`].filter(Boolean).join(' | ')).join('\n'),
+    deliveryTerm,
+    items:itemsText,
     itemsTable
   };
   return {vars,itemsTableHtml};
@@ -37912,7 +38483,103 @@ function renderContractDocHtml(docOrText, layout = {}, sections = null){
   const text=typeof docOrText==='string'?docOrText:(docOrText?.content||'');
   return renderContractContentHtml(text,layout,sections);
 }
-function mountContractRichEditor(container, {initialHtml='',warnings=[],readOnly=false,onChange=null,onConvertPlain=null,onPreview=null,placeholder='请从 Word/WPS 全选复制合同后，在此处按 Ctrl+V / ⌘+V 粘贴，或点击上方「读取剪贴板粘贴」…'}={}){
+function _contractVarCatalogClient(){
+  if(globalThis.XerpContractVars&&Array.isArray(globalThis.XerpContractVars.CONTRACT_VARIABLE_CATALOG)){
+    return {
+      categories:globalThis.XerpContractVars.CONTRACT_VARIABLE_CATEGORIES,
+      variables:globalThis.XerpContractVars.CONTRACT_VARIABLE_CATALOG,
+    };
+  }
+  return {
+    categories:[{id:'basic',label:'合同基础'},{id:'amounts',label:'金额与大写'},{id:'items',label:'明细与列表'},{id:'party_quick',label:'本方/对方兼容'}],
+    variables:CT_RICH_VARS.map(([label,token])=>({key:token.replace(/[{}]/g,''),token,category:['{{amount}}','{{shippingFee}}','{{deposit}}','{{discount}}','{{netAmount}}','{{taxAmount}}'].includes(token)?'amounts':['{{itemsTable}}','{{items}}'].includes(token)?'items':['{{no}}','{{date}}','{{orderNo}}','{{deliveryTerm}}','{{remark}}'].includes(token)?'basic':'party_quick',label,desc:'',source:'',example:'',emptyHint:'',keywords:label+' '+token,legacy:true})),
+  };
+}
+function mountContractVarLibrary(container, { onInsert, readOnly = false, boxed = false, collapsed = false, getKind = () => '销售合同' } = {}){
+  if(!container)return null;
+  const {categories,variables}=_contractVarCatalogClient();
+  let activeCat='all', query='', isOpen=!collapsed, activeKey='';
+  const matchVar=v=>{
+    if(activeCat!=='all'&&v.category!==activeCat)return false;
+    const q=query.trim().toLowerCase();
+    if(!q)return true;
+    return [v.label,v.key,v.token,v.desc,v.source,v.keywords].some(s=>String(s||'').toLowerCase().includes(q));
+  };
+  const renderInfo=el=>{
+    if(!el)return;
+    const v=variables.find(x=>x.key===activeKey);
+    if(!v){
+      const k=typeof getKind==='function'?getKind():'销售合同';
+      const dirHint=k==='采购合同'?'当前为采购合同：需方=本方公司，供方=供应商':'当前按销售方向预览：需方=客户，供方=本方公司';
+      el.innerHTML=`悬停或点击变量查看释义、来源与空值说明（${esc(dirHint)}；不自动签章/填签署日，税号不推断，外币不误转人民币大写）。`;
+      return;
+    }
+    el.innerHTML=`<b>${esc(v.label)}</b> <code>${esc(v.token)}</code>${v.desc?` · ${esc(v.desc)}`:''}`
+      +(v.source?`<div><b>来源：</b>${esc(v.source)}${v.example?`　<b>示例：</b>${esc(v.example)}`:''}</div>`:'')
+      +(v.emptyHint?`<div><b>空值提示：</b>${esc(v.emptyHint)}</div>`:'');
+  };
+  const drawBody=()=>{
+    const body=container.querySelector('.ct-var-body');
+    const tog=container.querySelector('[data-cvl-toggle]');
+    if(tog)tog.textContent=isOpen?'收起':'展开变量库';
+    if(!body)return;
+    body.style.display=isOpen?'':'none';
+    if(!isOpen)return;
+    const filtered=variables.filter(matchVar);
+    const chipsEl=container.querySelector('.ct-var-chips');
+    if(chipsEl){
+      chipsEl.innerHTML=filtered.length
+        ?filtered.map(v=>`<button type="button" class="ct-var-chip${activeKey===v.key?' is-active':''}" data-cvl-key="${esc(v.key)}" data-cvl-tok="${esc(v.token)}" title="${esc(v.desc||v.label)}" ${readOnly?'disabled':''}><span>${esc(v.label)}</span><span class="ct-var-tok">${esc(v.token)}</span></button>`).join('')
+        :'<span class="ct-var-empty">未找到匹配变量，可换个关键词（如：税号、开户银行、大写、货期）</span>';
+      chipsEl.querySelectorAll('.ct-var-chip').forEach(b=>{
+        b.onmousedown=e=>{e.preventDefault();};
+        b.onmouseenter=()=>{activeKey=b.dataset.cvlKey;renderInfo(container.querySelector('.ct-var-info'));};
+        b.onfocus=()=>{activeKey=b.dataset.cvlKey;renderInfo(container.querySelector('.ct-var-info'));};
+        b.onclick=()=>{
+          if(readOnly)return;
+          activeKey=b.dataset.cvlKey;
+          chipsEl.querySelectorAll('.ct-var-chip').forEach(x=>x.classList.toggle('is-active',x===b));
+          renderInfo(container.querySelector('.ct-var-info'));
+          if(typeof onInsert==='function')onInsert(b.dataset.cvlTok,variables.find(x=>x.key===activeKey));
+        };
+      });
+    }
+    container.querySelectorAll('.ct-var-tab').forEach(t=>t.classList.toggle('active',t.dataset.cvlCat===activeCat));
+    renderInfo(container.querySelector('.ct-var-info'));
+  };
+  container.innerHTML=`<div class="ct-var-lib${boxed?' is-boxed':''}">
+    <div class="ct-var-head">
+      <span class="ct-var-title">合同变量库（点击插入光标处）</span>
+      <input type="search" class="ct-var-search" data-cvl-search placeholder="搜索变量（如：税号、开户银行、大写、货期）" aria-label="搜索合同变量">
+      <button type="button" class="btn sm ct-var-toggle" data-cvl-toggle>${isOpen?'收起':'展开变量库'}</button>
+    </div>
+    <div class="ct-var-body" style="${isOpen?'':'display:none'}">
+      <div class="ct-var-tabs">
+        <button type="button" class="ct-var-tab active" data-cvl-cat="all">全部 (${variables.length})</button>
+        ${categories.map(c=>`<button type="button" class="ct-var-tab" data-cvl-cat="${esc(c.id)}">${esc(c.label)}</button>`).join('')}
+      </div>
+      <div class="ct-var-chips"></div>
+      <div class="ct-var-info"></div>
+    </div>
+  </div>`;
+  const searchIn=container.querySelector('[data-cvl-search]');
+  if(searchIn){
+    searchIn.oninput=()=>{query=searchIn.value||'';if(!isOpen)isOpen=true;drawBody();};
+  }
+  const togBtn=container.querySelector('[data-cvl-toggle]');
+  if(togBtn)togBtn.onclick=()=>{isOpen=!isOpen;drawBody();};
+  container.querySelectorAll('.ct-var-tab').forEach(t=>{
+    t.onmousedown=e=>{e.preventDefault();};
+    t.onclick=()=>{activeCat=t.dataset.cvlCat;if(!isOpen)isOpen=true;drawBody();};
+  });
+  drawBody();
+  return {
+    refreshInfo:()=>renderInfo(container.querySelector('.ct-var-info')),
+    setReadOnly:ro=>{readOnly=!!ro;drawBody();},
+    setOpen:open=>{isOpen=!!open;drawBody();},
+  };
+}
+function mountContractRichEditor(container, {initialHtml='',warnings=[],readOnly=false,onChange=null,onConvertPlain=null,onPreview=null,getKind=()=>'销售合同',placeholder='请从 Word/WPS 全选复制合同后，在此处按 Ctrl+V / ⌘+V 粘贴，或点击上方「读取剪贴板粘贴」…'}={}){
   let savedRange=null;
   const uid='ctre_'+Math.random().toString(36).slice(2,8);
   container.innerHTML=`<div class="ct-rich-wrap">
@@ -37940,19 +38607,43 @@ function mountContractRichEditor(container, {initialHtml='',warnings=[],readOnly
       <button type="button" class="btn sm" data-ctre="insTable" title="插入 3×3 表格">插入表格</button>
       <button type="button" class="btn sm" data-ctre-cmd="removeFormat" title="清除样式">清除格式</button>
     </div>
-    <div class="ct-rich-vars"><span class="sub-t">点击插入变量：</span>${CT_RICH_VARS.map(([l,v])=>`<button type="button" class="btn sm" data-ctre-var="${v}">${l}</button>`).join('')}</div>
+    <div id="${uid}_varlib"></div>
     <div class="ct-rich-warn" id="${uid}_warn"></div>
     <div class="ct-rich-editor" id="${uid}_ed" contenteditable="${readOnly?'false':'true'}" data-placeholder="${esc(placeholder)}"></div>
   </div>`;
-  const ed=container.querySelector(`#${uid}_ed`),warnEl=container.querySelector(`#${uid}_warn`);
+  const ed=container.querySelector(`#${uid}_ed`),warnEl=container.querySelector(`#${uid}_warn`),varLibEl=container.querySelector(`#${uid}_varlib`);
   const showWarnings=ws=>{
     const list=(ws||[]).filter(Boolean);
     if(list.length){warnEl.innerHTML='<b>已自动清理或简化以下内容：</b>'+list.map(w=>`<div>• ${esc(w)}</div>`).join('');warnEl.classList.add('show');}
     else{warnEl.innerHTML='';warnEl.classList.remove('show');}
   };
   const saveRange=()=>{const sel=window.getSelection();if(sel&&sel.rangeCount>0&&ed.contains(sel.anchorNode))savedRange=sel.getRangeAt(0).cloneRange();};
-  const restoreRange=()=>{const sel=window.getSelection();if(savedRange&&ed.contains(savedRange.startContainer)){sel.removeAllRanges();sel.addRange(savedRange);}else{ed.focus();}};
+  const restoreRange=()=>{const sel=window.getSelection();if(savedRange&&ed.contains(savedRange.startContainer)){sel.removeAllRanges();sel.addRange(savedRange);return true;}ed.focus();return false;};
   const emit=()=>{if(typeof onChange==='function')onChange(getHtml(),getText());};
+  const insertTextTokenAtCursor=tok=>{
+    if(readOnly)return;
+    const text=String(tok||'');if(!text)return;
+    const hadRange=restoreRange();
+    if(hadRange&&savedRange){
+      try{
+        const range=savedRange.cloneRange();
+        if(!ed.contains(range.startContainer))throw new Error('range outside editor');
+        range.deleteContents();
+        const tn=document.createTextNode(text);
+        range.insertNode(tn);
+        const after=document.createRange();
+        after.setStartAfter(tn);
+        after.collapse(true);
+        const sel=window.getSelection();
+        if(sel){sel.removeAllRanges();sel.addRange(after);}
+        savedRange=after.cloneRange();
+        ed.focus();
+        emit();
+        return;
+      }catch{}
+    }
+    insertHtmlAtCursor(esc(text));
+  };
   const insertHtmlAtCursor=(safeHtml,replaceIfEmpty=false)=>{
     if(readOnly)return;
     ed.focus();
@@ -37987,6 +38678,14 @@ function mountContractRichEditor(container, {initialHtml='',warnings=[],readOnly
   if(initialHtml)setHtml(initialHtml,warnings);else if(warnings?.length)showWarnings(warnings);
   ed.addEventListener('mouseup',saveRange);ed.addEventListener('keyup',saveRange);ed.addEventListener('blur',saveRange);
   ed.addEventListener('input',()=>{saveRange();emit();});
+  if(typeof document!=='undefined'&&typeof document.addEventListener==='function'){
+    const onSelChange=()=>{
+      if(!ed.isConnected){document.removeEventListener('selectionchange',onSelChange);return;}
+      saveRange();
+    };
+    document.addEventListener('selectionchange',onSelChange);
+  }
+  const varLibCtrl=mountContractVarLibrary(varLibEl,{readOnly,getKind,onInsert:tok=>insertTextTokenAtCursor(tok)});
   ed.addEventListener('paste',async e=>{
     if(readOnly)return;
     const cd=e.clipboardData;if(!cd)return;
@@ -38060,7 +38759,7 @@ function mountContractRichEditor(container, {initialHtml='',warnings=[],readOnly
   if(prevBtn)prevBtn.onclick=()=>onPreview(getHtml(),getText());
   const plainBtn=container.querySelector('[data-ctre="toPlain"]');
   if(plainBtn)plainBtn.onclick=()=>onConvertPlain(getText(),getHtml());
-  return {getHtml,getText,setHtml,focus:()=>ed.focus(),setReadOnly:ro=>{readOnly=!!ro;ed.setAttribute('contenteditable',readOnly?'false':'true');},showWarnings};
+  return {getHtml,getText,setHtml,focus:()=>ed.focus(),setReadOnly:ro=>{readOnly=!!ro;ed.setAttribute('contenteditable',readOnly?'false':'true');if(varLibCtrl)varLibCtrl.setReadOnly(ro);},showWarnings,refreshVarInfo:()=>{if(varLibCtrl)varLibCtrl.refreshInfo();}};
 }
 function bindImageZoomViewer(wrap, im, slider, { fitBtn, actualBtn, minusBtn, plusBtn, pctEl, maxFitH = '62vh' } = {}) {
   let mode = 'fit', zoom = 100, deg = 0, pinchStartDist = 0, pinchStartZoom = 100;
@@ -38201,7 +38900,7 @@ function agContractSourceForm(contract,action='create',initial=[]){
  let manualKind=false;const kindSelect=$('#mform [name=kind]');if(kindSelect)kindSelect.onchange=()=>manualKind=true;
  const draw=()=>{const kind=$('#mform [name=sourceKind]').value;if(kindSelect&&!manualKind)kindSelect.value=kind==='grain'?'粮食购销合同':kind==='purchase'?'采购合同':'销售合同';const rows=kinds.find(x=>x[0]===kind)?.[2]||[];$('#agContractSources').innerHTML=rows.filter(o=>o.status!=='已作废').map(o=>`<label class="chk" style="display:flex;margin:8px 0"><input type="checkbox" data-ag-contract-source="${kind}|${o.id}" ${chosen.has(kind+'|'+o.id)?'checked':''}>${esc(o.no)} · ${esc(o.party||o.farmerName||partyName(kind==='sales'?'sales':'purchase',o)||'')} · ${esc(o.status)}</label>`).join('');$$('[data-ag-contract-source]').forEach(x=>x.onchange=()=>{if(x.checked)chosen.add(x.dataset.agContractSource);else chosen.delete(x.dataset.agContractSource);$('#agContractCount').textContent='已选择 '+chosen.size+' 张单据';});$('#agContractCount').textContent='已选择 '+chosen.size+' 张单据';};$('#mform [name=sourceKind]').onchange=draw;if(initial[0])$('#mform [name=sourceKind]').value=initial[0].kind;draw();
 }
-async function agContractDesk(id){const c=byId(db.contracts,id);if(!c)return toast('合同不存在或无权查看','error');const confirmations=await api('GET',`/api/contracts/${id}/confirmations`);const tpl=c.tplId?byId(db.contractTpls||[],c.tplId):null;const baseTplLay=tpl?.layout?{fontSize:tpl.layout.fontSize,columns:tpl.layout.columns,headerTitle:tpl.layout.headerTitle}:{};const deskLay={...baseTplLay,...(c.layout||{})};openModal(modalHead(c.no+' · 合同与业务确认')+'<div class="m-body"><p>'+esc(c.title)+' · '+esc(c.partyName)+' · '+esc(({before:'提前签订',after:'按业务后补',external:'系统外往来合同'})[c.timing]||'合同')+'</p><div style="margin:10px 0">'+renderContractDocHtml(c,deskLay,c.sections||tpl?.sections)+(deskLay.signBlock?.enabled?renderContractSignBlockHtmlClient(deskLay.signBlock):'')+'</div><h4>关联单据</h4>'+(c.sourceLinks||[]).map(x=>'<p>'+esc(x.no)+' · '+money(x.amount)+'</p>').join('')+'<h4>业务确认单</h4>'+confirmations.map(x=>`<button class="btn" data-ag-confirmation="${x.id}">${esc(x.no)} · ${money(x.amount)}</button>`).join('')+'</div><div class="m-foot"><button class="btn" id="agContractLink">关联合同单据</button><button class="btn primary" id="agContractConfirm">生成实际业务确认单</button><button class="btn" id="agContractAttachments">附件／系统外合同电子版</button><button class="btn" data-act="closeModal">关闭</button></div>','lg');$('#agContractLink').onclick=()=>agContractSourceForm(c,'link',c.sourceLinks||[]);$('#agContractConfirm').onclick=()=>agContractSourceForm(c,'confirm',c.sourceLinks||[]);$('#agContractAttachments').onclick=()=>agFiles('contracts',id);$$('[data-ag-confirmation]').forEach(b=>b.onclick=()=>agConfirmationView(confirmations.find(x=>x.id===b.dataset.agConfirmation)));}
+async function agContractDesk(id){const c=byId(db.contracts,id);if(!c)return toast('合同不存在或无权查看','error');const confirmations=await api('GET',`/api/contracts/${id}/confirmations`);const tpl=c.tplId?byId(db.contractTpls||[],c.tplId):null;const baseTplLay=tpl?.layout?{fontSize:tpl.layout.fontSize,columns:tpl.layout.columns,headerTitle:tpl.layout.headerTitle}:{};const deskLay={...baseTplLay,...(c.layout||{})};openModal(modalHead(c.no+' · 合同与业务确认')+'<div class="m-body"><p>'+esc(c.title)+' · '+esc(c.partyName)+' · '+esc(({before:'提前签订',after:'按业务后补',external:'系统外往来合同'})[c.timing]||'合同')+'</p><div style="margin:10px 0">'+renderContractDocHtml(c,deskLay,c.sections||tpl?.sections)+(deskLay.signBlock?.enabled?renderContractSignBlockHtmlClient(deskLay.signBlock):'')+'</div><h4>关联单据</h4>'+(c.sourceLinks||[]).map(x=>'<p>'+esc(x.no)+' · '+money(x.amount,x.currency||c.currency||'CNY')+'</p>').join('')+'<h4>业务确认单</h4>'+confirmations.map(x=>`<button class="btn" data-ag-confirmation="${x.id}">${esc(x.no)} · ${money(x.amount,x.currency||c.currency||'CNY')}</button>`).join('')+'</div><div class="m-foot"><button class="btn" id="agContractLink">关联合同单据</button><button class="btn primary" id="agContractConfirm">生成实际业务确认单</button><button class="btn" id="agContractAttachments">附件／系统外合同电子版</button><button class="btn" data-act="closeModal">关闭</button></div>','lg');$('#agContractLink').onclick=()=>agContractSourceForm(c,'link',c.sourceLinks||[]);$('#agContractConfirm').onclick=()=>agContractSourceForm(c,'confirm',c.sourceLinks||[]);$('#agContractAttachments').onclick=()=>agFiles('contracts',id);$$('[data-ag-confirmation]').forEach(b=>b.onclick=()=>agConfirmationView(confirmations.find(x=>x.id===b.dataset.agConfirmation)));}
 function agConfirmationView(o){const body=`<h1>实际业务确认单</h1><p>确认单号：${esc(o.no)}　合同：${esc(o.contractNo)}　日期：${esc(o.date)}</p><p>往来单位：${esc(o.partyName)}</p><table><tr><th>来源单据</th><th>日期</th><th>金额</th></tr>${o.sources.map(s=>`<tr><td>${esc(s.no)}</td><td>${esc(s.date)}</td><td>${money(s.amount)}</td></tr>`).join('')}</table><p>本次实际业务合计：${money(o.amount)}</p><p>确认人：${esc(o.name)}</p>`;openModal(modalHead(o.no)+'<div class="m-body">'+body+'</div><div class="m-foot"><button class="btn primary" id="agConfirmationPrint">打印确认单</button><button class="btn" data-act="closeModal">关闭</button></div>','lg');$('#agConfirmationPrint').onclick=()=>printFrame(o.no,body,'a4');}
 function agVisualTemplate(template, opts = {}){
  let mode=(opts.mode==='richtext'||template?.bodyFormat==='richtext')?'richtext':'sections';
@@ -38236,7 +38935,7 @@ function agVisualTemplate(template, opts = {}){
    <div class="ct-col-cfg-panel" id="agColCfgPanel" style="display:none"></div>
    <div id="agSignBlockHost"></div>
    <div id="agTplRichPane" style="display:none"><div id="agTplRichEd"></div><div class="card" style="padding:14px;margin-top:10px"><div class="sub-t" style="margin-bottom:6px">模板预览（含示例变量与明细表）</div><div id="agTplRichPreview"></div></div></div>
-   <div id="agTplSecPane"><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px"><button class="btn sm" type="button" id="agSectionAdd">添加内容块</button><span class="sub-t">点击插入引用变量：</span>${varChips.map(([l,v])=>`<button type="button" class="btn sm" data-ag-var="${v}">${l}</button>`).join('')}</div><div class="form-grid"><div id="agSections"></div><div class="card" id="agTemplatePreview" style="padding:16px"></div></div></div>
+   <div id="agTplSecPane"><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px"><button class="btn sm" type="button" id="agSectionAdd">添加内容块</button><select class="select" id="agPresetPick" style="height:28px;font-size:12px;width:auto" aria-label="套用参考结构"><option value="">套用参考结构（不覆盖已粘贴表格）…</option><option value="sales_full">标准购销合同（含需供双方开票资料与金额大写）</option><option value="purchase_full">标准采购合同（含需供双方开票资料与金额大写）</option></select></div><div id="agSecVarLib"></div><div class="form-grid"><div id="agSections"></div><div class="card" id="agTemplatePreview" style="padding:16px"></div></div></div>
  </div>`);
  let lastTa=null;
  const sampleSignBlock=()=>{
@@ -38256,7 +38955,13 @@ function agVisualTemplate(template, opts = {}){
  ];
  const sampleItemsHtml=()=>renderContractItemsTableHtmlClient(sampleItems,'元',{itemsTableConfig:itemsTableCfg});
  const sampleItemsMd=()=>renderContractItemsTableMarkdownClient(sampleItems,'元',{itemsTableConfig:itemsTableCfg});
- const sampleVars={company:db.settings?.company||'示例公司',party:'示例客户',partyContact:'张三',partyPhone:'13800000000',partyAddress:'示例地址',no:'HT-2026-0001',date:today(),orderNo:'SO-2026-0001',shippingFee:'0.00',deposit:'0.00',discount:'0.00',amount:'1100.00',netAmount:'973.45',taxAmount:'126.55',deliveryTerm:'收到全款后2个工作日',remark:'示例备注',items:'示例商品 | 标准型 | 10 件 | 100 元'};
+ const getSampleVars=()=>{
+   const k=$('#mform [name=kind]')?.value||template?.kind||'销售合同';
+   if(globalThis.XerpContractVars&&typeof globalThis.XerpContractVars.buildContractSampleVariables==='function'){
+     return globalThis.XerpContractVars.buildContractSampleVariables({kind:k,companyName:db.settings?.company||'示例本方有限公司',date:today()});
+   }
+   return {company:db.settings?.company||'示例公司',party:'示例客户',partyContact:'张三',partyPhone:'13800000000',partyAddress:'示例地址',no:'HT-2026-0001',date:today(),orderNo:'SO-2026-0001',shippingFee:'0.00',deposit:'0.00',discount:'0.00',amount:'1100.00',netAmount:'973.45',taxAmount:'126.55',deliveryTerm:'收到全款后2个工作日',remark:'示例备注',items:'示例商品 | 标准型 | 10 件 | 100 元'};
+ };
  const drawColCfg=()=>{
    const sumEl=$('#agColCfgSum'),panelEl=$('#agColCfgPanel');
    const activeCols=itemsTableCfg.columns.filter(c=>c.visible);
@@ -38341,22 +39046,22 @@ function agVisualTemplate(template, opts = {}){
  const previewRich=()=>{
    if(!richCtrl||!$('#agTplRichPreview'))return;
    const lay=curLayout();
-   const sub=substituteContractHtmlClient(richCtrl.getHtml(),sampleVars,sampleItemsHtml());
+   const sub=substituteContractHtmlClient(richCtrl.getHtml(),getSampleVars(),sampleItemsHtml());
    $('#agTplRichPreview').innerHTML=(lay.headerTitle?`<h3 style="text-align:center;margin-bottom:10px">${esc(lay.headerTitle)}</h3>`:'')+renderContractDocHtml({contentFormat:'richtext',contentHtml:sub.html},lay)+(lay.signBlock?.enabled?renderContractSignBlockHtmlClient(lay.signBlock):'');
  };
  const preview=()=>{
    if(mode==='richtext'){previewRich();return;}
-   const lay=curLayout();const md=sampleItemsMd();const secSub=substituteContractPlainSectionsClient(sections,{...sampleVars,itemsTable:md});const pvLay=lay.itemsTable?{...lay,itemsTableIndices:secSub.itemsTableIndices}:lay;const sample=secSub.sections.map(s=>s.heading+'\n'+s.text).join('\n\n');$('#agTemplatePreview').innerHTML=(pvLay.headerTitle?`<h3 style="text-align:center;margin-bottom:10px">${esc(pvLay.headerTitle)}</h3>`:'')+renderContractContentHtml(sample,pvLay,secSub.sections)+(pvLay.signBlock?.enabled?renderContractSignBlockHtmlClient(pvLay.signBlock):'');
+   const lay=curLayout();const md=sampleItemsMd();const secSub=substituteContractPlainSectionsClient(sections,{...getSampleVars(),itemsTable:md});const pvLay=lay.itemsTable?{...lay,itemsTableIndices:secSub.itemsTableIndices}:lay;const sample=secSub.sections.map(s=>s.heading+'\n'+s.text).join('\n\n');$('#agTemplatePreview').innerHTML=(pvLay.headerTitle?`<h3 style="text-align:center;margin-bottom:10px">${esc(pvLay.headerTitle)}</h3>`:'')+renderContractContentHtml(sample,pvLay,secSub.sections)+(pvLay.signBlock?.enabled?renderContractSignBlockHtmlClient(pvLay.signBlock):'');
  },capture=()=>$$('[data-ag-section]').forEach((row,k)=>{sections[k]={heading:row.querySelector('[data-heading]').value,text:row.querySelector('[data-text]').value,columns:+(row.querySelector('[data-cols]')?.value||0)};});
  $('#agTplWordPreview').onclick=()=>{
    const lay=curLayout();
    const tplTitle=$('#mform [name=name]')?.value||'合同模板预览';
    if(mode==='richtext'){
-     const sub=substituteContractHtmlClient(richCtrl?richCtrl.getHtml():'',sampleVars,sampleItemsHtml());
+     const sub=substituteContractHtmlClient(richCtrl?richCtrl.getHtml():'',getSampleVars(),sampleItemsHtml());
      exportContractWord({title:tplTitle,no:'HT-2026-0001',date:today(),contentFormat:'richtext',contentHtml:sub.html,_noSign:true},lay);
    }else{
      capture();const md=sampleItemsMd();
-     const secSub=substituteContractPlainSectionsClient(sections,{...sampleVars,itemsTable:md});
+     const secSub=substituteContractPlainSectionsClient(sections,{...getSampleVars(),itemsTable:md});
      const pvLay=lay.itemsTable?{...lay,itemsTableIndices:secSub.itemsTableIndices}:lay;
      exportContractWord({title:tplTitle,no:'HT-2026-0001',date:today(),contentFormat:'text',content:secSub.sections.map(s=>s.heading+'\n'+s.text).join('\n\n'),_noSign:true},pvLay,secSub.sections);
    }
@@ -38364,6 +39069,7 @@ function agVisualTemplate(template, opts = {}){
  richCtrl=mountContractRichEditor($('#agTplRichEd'),{
    initialHtml:template?.bodyFormat==='richtext'?(template.bodyHtml||''):'',
    warnings:template?.richWarnings||[],
+   getKind:()=>$('#mform [name=kind]')?.value||template?.kind||'销售合同',
    onChange:()=>previewRich(),
    onConvertPlain:text=>{
      if(!confirm('转为纯文本分块模板将丢弃表格、字号、图片等富文本样式，是否继续？'))return;
@@ -38372,7 +39078,7 @@ function agVisualTemplate(template, opts = {}){
    },
    onPreview:html=>{
      const lay=curLayout();
-     const sub=substituteContractHtmlClient(html,sampleVars,sampleItemsHtml());
+     const sub=substituteContractHtmlClient(html,getSampleVars(),sampleItemsHtml());
      printFrame($('#mform [name=name]')?.value||'合同模板预览',`${lay.headerTitle?`<div class="s-title"><h1>${esc(lay.headerTitle)}</h1></div>`:''}<div style="margin-top:12px">${renderContractDocHtml({contentFormat:'richtext',contentHtml:sub.html},lay)}</div>${lay.signBlock?.enabled?renderContractSignBlockHtmlClient(lay.signBlock):''}`,'a4');
    }
  });
@@ -38400,10 +39106,37 @@ function agVisualTemplate(template, opts = {}){
    }
    setMode('sections');
  };
- ['#mform [name=headerTitle]','#mform [name=fontSize]','#mform [name=columns]','#mform [name=kind]'].forEach(sel=>{const el=$(sel);if(el)el.oninput=el.onchange=preview;});
+ const secVarLibCtrl=mountContractVarLibrary($('#agSecVarLib'),{
+   boxed:true,
+   getKind:()=>$('#mform [name=kind]')?.value||template?.kind||'销售合同',
+   onInsert:tok=>{
+     const ta=lastTa||$('#agSections [data-text]');if(!ta)return;
+     const s=ta.selectionStart??ta.value.length,e=ta.selectionEnd??ta.value.length;
+     ta.value=ta.value.slice(0,s)+tok+ta.value.slice(e);
+     ta.focus();ta.selectionStart=ta.selectionEnd=s+tok.length;
+     capture();preview();
+   }
+ });
+ ['#mform [name=headerTitle]','#mform [name=fontSize]','#mform [name=columns]','#mform [name=kind]'].forEach(sel=>{const el=$(sel);if(el)el.oninput=el.onchange=()=>{if(secVarLibCtrl)secVarLibCtrl.refreshInfo();if(richCtrl&&richCtrl.refreshVarInfo)richCtrl.refreshVarInfo();preview();};});
  const draw=()=>{$('#agSections').innerHTML=sections.map((s,k)=>`<div data-ag-section="${k}" class="card" style="padding:10px;margin-bottom:8px"><div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap"><label class="field" style="flex:1;min-width:140px">内容块标题<input data-heading value="${esc(s.heading)}"></label><label class="field" style="width:120px">本块栏数<select data-cols><option value="0" ${!(+s.columns)?'selected':''}>跟随模板</option><option value="1" ${+s.columns===1?'selected':''}>单栏</option><option value="2" ${+s.columns===2?'selected':''}>双栏</option><option value="3" ${+s.columns===3?'selected':''}>三栏</option></select></label></div><label class="field">文字与变量<textarea data-text rows="5">${esc(s.text)}</textarea></label><button class="btn sm" type="button" data-ag-up="${k}">上移</button><button class="btn sm" type="button" data-ag-down="${k}">下移</button><button class="btn sm" type="button" data-ag-section-del="${k}">删除块</button></div>`).join('');$$('[data-ag-up],[data-ag-down],[data-ag-section-del]').forEach(b=>b.onclick=()=>{capture();if(b.dataset.agSectionDel!==undefined)sections.splice(+b.dataset.agSectionDel,1);else{const k=+(b.dataset.agUp??b.dataset.agDown),next=k+(b.dataset.agUp!==undefined?-1:1);if(next>=0&&next<sections.length)[sections[k],sections[next]]=[sections[next],sections[k]];}draw();});$$('#agSections [data-text]').forEach(t=>{t.onfocus=()=>{lastTa=t;};});preview();};
  $('#agSections').oninput=$('#agSections').onchange=()=>{capture();preview();};$('#agSectionAdd').onclick=()=>{capture();sections.push({heading:'新条款',text:'',columns:0});draw();};
- $$('[data-ag-var]').forEach(b=>{b.onclick=()=>{const ta=lastTa||$('#agSections [data-text]');if(!ta)return;const s=ta.selectionStart??ta.value.length,e=ta.selectionEnd??ta.value.length,v=b.dataset.agVar;ta.value=ta.value.slice(0,s)+v+ta.value.slice(e);ta.focus();ta.selectionStart=ta.selectionEnd=s+v.length;capture();preview();};});
+ const presetSel=$('#agPresetPick');
+ if(presetSel)presetSel.onchange=()=>{
+   const pv=presetSel.value;presetSel.value='';if(!pv)return;
+   capture();
+   const hasText=sections.some(s=>(s.text||'').trim());
+   if(hasText&&!confirm('套用参考结构将替换当前分块文字内容（不会改动已粘贴的 Word 富文本），是否继续？'))return;
+   sections=[
+     {heading:'双方基本信息',text:'合同编号：{{no}}　合同日期：{{date}}　关联单号：{{orderNo}}\n需方（买方）：{{buyerName}}\n税号：{{buyerTaxNo}}　地址：{{buyerAddress}}\n开户银行：{{buyerBankName}}　账号：{{buyerBankAccount}}\n联系人：{{buyerContact}}　电话：{{buyerPhone}}\n\n供方（卖方）：{{sellerName}}\n税号：{{sellerTaxNo}}　地址：{{sellerAddress}}\n开户银行：{{sellerBankName}}　账号：{{sellerBankAccount}}\n联系人：{{sellerContact}}　电话：{{sellerPhone}}',columns:0},
+     {heading:'标的与金额',text:'{{itemsTable}}\n合同总金额（小写）：{{amountFormatted}}（币种：{{currency}}）\n合同总金额（大写）：{{amountUpper}}\n未税金额：{{netAmount}}　税额：{{taxAmount}}\n运费：{{shippingFee}}　整单优惠：{{discount}}　定金：{{deposit}}',columns:0},
+     {heading:'交付与结算条款',text:'交货时间：{{deliveryTerm}}\n付款条款：{{paymentTerms}}\n备注：{{remark}}',columns:0},
+   ];
+   const kindEl=$('#mform [name=kind]');
+   if(kindEl&&pv==='purchase_full')kindEl.value='采购合同';
+   else if(kindEl&&pv==='sales_full')kindEl.value='销售合同';
+   if(secVarLibCtrl)secVarLibCtrl.refreshInfo();
+   draw();
+ };
  draw();
  drawColCfg();
  drawSignCfg();

@@ -5,6 +5,9 @@
  * for Word/WPS pasted rich-text contracts & contract templates.
  */
 
+const path = require('node:path');
+const CONTRACT_VARS = require(path.join(__dirname, 'vendor', 'contract-vars.js'));
+
 const MAX_RAW_HTML_BYTES = 4 * 1024 * 1024;
 const MAX_HTML_BYTES = 1500 * 1024;
 const MAX_PLAIN_TEXT_CHARS = 50000;
@@ -1008,18 +1011,22 @@ function formatContractItemCellValue(it, colKey, rowIdx, { legacy = false } = {}
     const s = String(v ?? '').trim();
     return s || empty;
   };
+  const toFixed2 = v => {
+    const c = CONTRACT_VARS.toCanonicalCents(v);
+    return c == null ? '0.00' : (c / 100).toFixed(2);
+  };
   switch (colKey) {
     case 'idx': return String(rowIdx + 1);
     case 'name': return String(it?.name || '');
     case 'spec': return safeStr(it?.spec);
     case 'qty': return String(it?.qty ?? '');
     case 'unit': return String(it?.unit || '');
-    case 'price': return Number(it?.price || 0).toFixed(2);
+    case 'price': return toFixed2(it?.price || 0);
     case 'amount': {
       const qty = Number(it?.qty || 0);
       const price = Number(it?.price || 0);
       const sub = it?.amount != null ? Number(it.amount) : (qty * price - Number(it?.lineDiscount || 0));
-      return sub.toFixed(2);
+      return toFixed2(sub);
     }
     case 'sku': return safeStr(it?.sku);
     case 'category': return safeStr(it?.category);
@@ -1390,12 +1397,16 @@ function sanitizeContractSignBlock(raw, { strict = false } = {}) {
       key = `${key}_${n}`.slice(0, 32);
     }
     seen.add(key);
+    const leftVal = cleanSignText(r.left, 200);
+    const rightVal = cleanSignText(r.right, 200);
     rows.push({
       key,
       label: cleanSignText(r.label, 30) || '自定义项',
-      left: cleanSignText(r.left, 200),
-      right: cleanSignText(r.right, 200),
+      left: leftVal,
+      right: rightVal,
       ...(r.isStamp || key === 'stamp' ? { isStamp: true } : {}),
+      ...(r.leftManual && leftVal ? { leftManual: true } : {}),
+      ...(r.rightManual && rightVal ? { rightManual: true } : {}),
     });
   }
   if (!rows.length) {
@@ -1411,8 +1422,7 @@ function sanitizeContractSignBlock(raw, { strict = false } = {}) {
 }
 
 function resolveContractTaxNo(obj) {
-  const o = obj && typeof obj === 'object' ? obj : {};
-  return String(o.taxId || '').trim();
+  return CONTRACT_VARS.resolveContractTaxNo(obj);
 }
 
 function materializeContractSignBlock(tplSignBlock, { kind = '', partyType = '', company = null, party = null } = {}) {
@@ -1445,10 +1455,15 @@ function materializeContractSignBlock(tplSignBlock, { kind = '', partyType = '',
         return { ...r, left: r.left || '', right: r.right || '' };
       }
       if (autoKeys.has(r.key)) {
+        const { leftManual, rightManual, ...rest } = r;
+        const leftAuto = !rest.left;
+        const rightAuto = !rest.right;
         return {
-          ...r,
-          left: r.left || leftSide[r.key] || '',
-          right: r.right || rightSide[r.key] || '',
+          ...rest,
+          left: rest.left || leftSide[rest.key] || '',
+          right: rest.right || rightSide[rest.key] || '',
+          ...(leftManual && !leftAuto ? { leftManual: true } : {}),
+          ...(rightManual && !rightAuto ? { rightManual: true } : {}),
         };
       }
       return { ...r, left: r.left || '', right: r.right || '' };
@@ -1586,6 +1601,233 @@ function substituteContractHtml(bodyHtml, vars = {}, opts = {}) {
   return { ...cleaned, text: fullPlainText, warnings };
 }
 
+function stripContractPlaceholders(text) {
+  return String(text || '').replace(/\{\{[^{}\n]{1,64}\}\}/g, ' ');
+}
+
+function buildContractSourceSnap({ partyRec = null, partyName = '', orderRec = null, orderKind = '', amount = 0, currency = 'CNY', contractNo = '', deliveryTerm = undefined } = {}) {
+  const normCur = String(currency || 'CNY').trim().toUpperCase() || 'CNY';
+  const amtCents = CONTRACT_VARS.toCanonicalCents(amount);
+  const safeAmt = amtCents == null ? 0 : amtCents / 100;
+  const effDelivery = deliveryTerm !== undefined
+    ? String(deliveryTerm || '').trim()
+    : ((orderKind === 'sales' && orderRec)
+      ? resolveContractDeliveryTerm([{ no: orderRec.no, deliveryTerm: orderRec.deliveryTerm || '' }])
+      : '');
+  return {
+    partyName: String(partyName || partyRec?.name || '').trim(),
+    invoiceTitle: String(partyRec?.invoiceTitle || '').trim(),
+    taxId: resolveContractTaxNo(partyRec),
+    orderNo: String(orderRec?.no || '').trim(),
+    deliveryTerm: effDelivery,
+    contractNo: String(contractNo || '').trim(),
+    amount: safeAmt,
+    currency: normCur,
+    amountText: safeAmt > 0 ? CONTRACT_VARS.formatCurrencyAmount(safeAmt, normCur) : '',
+    amountCommas: safeAmt > 0 ? CONTRACT_VARS.formatNumberWithCommas(safeAmt) : '',
+    amountFixed2: safeAmt > 0 ? safeAmt.toFixed(2) : '',
+    amountUpper: safeAmt > 0 ? CONTRACT_VARS.formatContractAmountUpper(safeAmt, normCur) : '',
+    orderAddress: String(orderRec?.address || '').trim(),
+    regAddress: String(partyRec?.regAddress || '').trim(),
+    contactAddress: String(partyRec?.address || '').trim(),
+    address: String(orderRec?.address || partyRec?.regAddress || partyRec?.address || '').trim(),
+    bankAccount: String(partyRec?.bankAccount || '').trim(),
+  };
+}
+
+function classifyContractAddressRole(text, matchIdx) {
+  const s = String(text || '');
+  const idx = Math.max(0, Number(matchIdx) || 0);
+  const lineStart = Math.max(s.lastIndexOf('\n', idx - 1), s.lastIndexOf('\r', idx - 1)) + 1;
+  const rawPrefix = s.slice(Math.max(lineStart, idx - 64), idx);
+  const clause = rawPrefix.split(/[，,。；;]/).pop() || '';
+  const segs = clause.split(/[|\t]/);
+  let labelPart = segs[segs.length - 1] || '';
+  const cleanSep = x => String(x || '').replace(/[\s:：|\t\-—–·「『“"【\[（(]+$/g, '').trim();
+  if (!cleanSep(labelPart) && segs.length >= 2) {
+    for (let i = segs.length - 2; i >= 0; i--) {
+      const c = cleanSep(segs[i]);
+      if (c) { labelPart = c; break; }
+    }
+  } else {
+    labelPart = cleanSep(labelPart);
+  }
+  if (!labelPart) return 'unknown';
+  if (/(?:订单|交货|收货|送货|到货|配送|发货|交付|提货|物流)(?:详细)?(?:地址|地点|仓库?|位置)[为是在于到至]?$|(?:交货至|送货至|收货至|发往|运至|送至|交至)$/.test(labelPart)) {
+    return 'orderAddress';
+  }
+  if (/(?:工商|企业|公司|营业执照|税务|开票)?(?:注册|登记|开票)(?:详细)?(?:地址|地点)[为是在]?$/.test(labelPart)) {
+    return 'regAddress';
+  }
+  if (/(?:联系|通讯|通信|办公|经营|住所|居住|门店|公司办公)(?:详细)?(?:地址|地点)[为是在]?$/.test(labelPart)) {
+    return 'contactAddress';
+  }
+  return 'unknown';
+}
+
+function detectStaleContractValues(plainBody, prevSnap, nextSnap) {
+  if (!prevSnap || typeof prevSnap !== 'object') return [];
+  const next = nextSnap && typeof nextSnap === 'object' ? nextSnap : {};
+  const stripped = stripContractPlaceholders(plainBody);
+  if (!stripped.trim()) return [];
+  const hits = [];
+  const seenVals = new Set();
+  const addHit = (field, label, oldValue, newValue, suggestedVar) => {
+    const ov = String(oldValue || '').trim();
+    const nv = String(newValue || '').trim();
+    if (ov.length < 2 || ov === nv || (nv && nv.includes(ov)) || seenVals.has(ov)) return;
+    if (!stripped.includes(ov)) return;
+    seenVals.add(ov);
+    hits.push({ field, label, oldValue: ov, newValue: nv, suggestedVar });
+  };
+  const strFields = [
+    ['partyName', '对方单位', '{{buyerName}}/{{sellerName}}'],
+    ['invoiceTitle', '开票抬头', '{{buyerName}}/{{sellerName}}'],
+    ['taxId', '税号', '{{buyerTaxNo}}/{{sellerTaxNo}}'],
+    ['orderNo', '关联单号', '{{orderNo}}'],
+    ['deliveryTerm', '交货时间', '{{deliveryTerm}}'],
+    ['bankAccount', '银行账号', '{{buyerBankAccount}}/{{sellerBankAccount}}'],
+  ];
+  for (const [field, label, suggestedVar] of strFields) {
+    addHit(field, label, prevSnap[field], next[field], suggestedVar);
+  }
+  const typedAddrMeta = [
+    { field: 'regAddress', label: '注册地址', suggestedVar: '{{buyerAddress}}/{{sellerAddress}}' },
+    { field: 'contactAddress', label: '联系地址', suggestedVar: '{{buyerAddress}}/{{sellerAddress}}' },
+    { field: 'orderAddress', label: '订单交货地址', suggestedVar: '{{partyAddress}}/{{buyerAddress}}' },
+  ];
+  const hasAnyPrevTyped = typedAddrMeta.some(m => String(prevSnap[m.field] || '').trim().length > 0);
+  if (hasAnyPrevTyped) {
+    const changedByVal = new Map();
+    for (const m of typedAddrMeta) {
+      const ov = String(prevSnap[m.field] || '').trim();
+      const nv = String(next[m.field] || '').trim();
+      if (ov.length < 2 || ov === nv || (nv && nv.includes(ov))) continue;
+      if (!changedByVal.has(ov)) changedByVal.set(ov, []);
+      changedByVal.get(ov).push(m);
+    }
+    for (const [ov, changedRoles] of changedByVal.entries()) {
+      if (seenVals.has(ov)) continue;
+      const occs = [];
+      let pos = 0;
+      while ((pos = stripped.indexOf(ov, pos)) !== -1) {
+        occs.push(pos);
+        pos += Math.max(1, ov.length);
+      }
+      if (!occs.length) continue;
+      const unchangedNextRoles = typedAddrMeta.filter(m => {
+        const v = String(next[m.field] || '').trim();
+        return v && (v === ov || v.includes(ov));
+      });
+      const occRoles = occs.map(i => classifyContractAddressRole(stripped, i));
+      const changedFieldSet = new Set(changedRoles.map(r => r.field));
+      const matchedChangedField = occRoles.find(r => changedFieldSet.has(r));
+      const matchedChangedRole = matchedChangedField
+        ? changedRoles.find(r => r.field === matchedChangedField)
+        : null;
+      const primary = matchedChangedRole || changedRoles[0];
+      if (unchangedNextRoles.length === 0) {
+        seenVals.add(ov);
+        hits.push({
+          field: primary.field,
+          label: primary.label,
+          oldValue: ov,
+          newValue: String(next[primary.field] || next.address || '').trim(),
+          suggestedVar: primary.suggestedVar,
+        });
+      } else if (matchedChangedRole) {
+        seenVals.add(ov);
+        hits.push({
+          field: matchedChangedRole.field,
+          label: matchedChangedRole.label,
+          oldValue: ov,
+          newValue: String(next[matchedChangedRole.field] || '').trim(),
+          suggestedVar: matchedChangedRole.suggestedVar,
+        });
+      } else if (occRoles.some(r => r === 'unknown')) {
+        seenVals.add(ov);
+        hits.push({
+          field: primary.field,
+          label: `${primary.label}（与${unchangedNextRoles.map(x => x.label).join('/')}相同，请人工核对）`,
+          oldValue: ov,
+          newValue: String(next[primary.field] || '').trim(),
+          suggestedVar: primary.suggestedVar,
+          ambiguousRole: true,
+        });
+      }
+    }
+  } else {
+    const legacyOv = String(prevSnap.address || '').trim();
+    const nextAddrPool = [next.address, next.regAddress, next.contactAddress, next.orderAddress]
+      .map(v => String(v || '').trim())
+      .filter(Boolean);
+    if (legacyOv.length >= 2 && !seenVals.has(legacyOv) && !nextAddrPool.some(nv => nv === legacyOv || nv.includes(legacyOv)) && stripped.includes(legacyOv)) {
+      seenVals.add(legacyOv);
+      hits.push({ field: 'address', label: '地址', oldValue: legacyOv, newValue: String(next.address || '').trim(), suggestedVar: '{{buyerAddress}}/{{sellerAddress}}' });
+    }
+  }
+  const prevAmtCents = CONTRACT_VARS.toCanonicalCents(prevSnap.amount || 0);
+  const nextAmtCents = CONTRACT_VARS.toCanonicalCents(next.amount || 0);
+  const prevCur = String(prevSnap.currency || 'CNY').trim().toUpperCase();
+  const nextCur = String(next.currency || 'CNY').trim().toUpperCase();
+  if ((prevAmtCents || 0) > 0 && (prevAmtCents !== nextAmtCents || prevCur !== nextCur)) {
+    const nextForms = new Set([next.amountText, next.amountCommas, next.amountFixed2].filter(Boolean));
+    for (const cand of [prevSnap.amountText, prevSnap.amountCommas, prevSnap.amountFixed2]) {
+      const c = String(cand || '').trim();
+      if (c.length >= 2 && !nextForms.has(c) && stripped.includes(c)) {
+        if (!seenVals.has(c)) {
+          seenVals.add(c);
+          hits.push({ field: 'amountText', label: '合同金额', oldValue: c, newValue: String(next.amountText || ''), suggestedVar: '{{amountFormatted}}' });
+        }
+        break;
+      }
+    }
+    addHit('amountUpper', '金额大写', prevSnap.amountUpper, next.amountUpper, '{{amountUpper}}');
+  }
+  return hits;
+}
+
+function detectTemplateConcreteValues(plainBody, curSnap) {
+  if (!curSnap || typeof curSnap !== 'object') return [];
+  const stripped = stripContractPlaceholders(plainBody);
+  if (!stripped.trim()) return [];
+  const hits = [];
+  const seenVals = new Set();
+  const addHit = (field, label, value, suggestedVar) => {
+    const v = String(value || '').trim();
+    if (v.length < 2 || seenVals.has(v)) return;
+    if (field === 'deliveryTerm' && v === '（待确认交货时间，请手工填写）') return;
+    if (!stripped.includes(v)) return;
+    seenVals.add(v);
+    hits.push({ field, label, value: v, suggestedVar });
+  };
+  addHit('partyName', '对方单位', curSnap.partyName, '{{buyerName}}/{{sellerName}}');
+  addHit('invoiceTitle', '开票抬头', curSnap.invoiceTitle, '{{buyerName}}/{{sellerName}}');
+  addHit('taxId', '税号', curSnap.taxId, '{{buyerTaxNo}}/{{sellerTaxNo}}');
+  addHit('orderNo', '关联单号', curSnap.orderNo, '{{orderNo}}');
+  addHit('deliveryTerm', '交货时间', curSnap.deliveryTerm, '{{deliveryTerm}}');
+  addHit('contractNo', '合同编号', curSnap.contractNo, '{{no}}');
+  if ((CONTRACT_VARS.toCanonicalCents(curSnap.amount || 0) || 0) > 0) {
+    for (const cand of [curSnap.amountText, curSnap.amountCommas, curSnap.amountFixed2]) {
+      const c = String(cand || '').trim();
+      if (c.length >= 2 && stripped.includes(c)) {
+        if (!seenVals.has(c)) {
+          seenVals.add(c);
+          hits.push({ field: 'amountText', label: '合同金额', value: c, suggestedVar: '{{amountFormatted}}' });
+        }
+        break;
+      }
+    }
+    addHit('amountUpper', '金额大写', curSnap.amountUpper, '{{amountUpper}}');
+  }
+  addHit('address', '地址', curSnap.address, '{{buyerAddress}}/{{sellerAddress}}');
+  addHit('regAddress', '注册地址', curSnap.regAddress, '{{buyerAddress}}/{{sellerAddress}}');
+  addHit('contactAddress', '联系地址', curSnap.contactAddress, '{{buyerAddress}}/{{sellerAddress}}');
+  addHit('orderAddress', '订单地址', curSnap.orderAddress, '{{buyerAddress}}/{{sellerAddress}}');
+  addHit('bankAccount', '银行账号', curSnap.bankAccount, '{{buyerBankAccount}}/{{sellerBankAccount}}');
+  return hits;
+}
+
 function replaceContractNoInHtml(html, no) {
   const safeNo = escHtml(no || '');
   return String(html || '')
@@ -1632,4 +1874,18 @@ module.exports = {
   buildContractWordDocumentHtml,
   substituteContractHtml,
   replaceContractNoInHtml,
+  buildContractSourceSnap,
+  detectStaleContractValues,
+  detectTemplateConcreteValues,
+  CONTRACT_VARIABLE_CATEGORIES: CONTRACT_VARS.CONTRACT_VARIABLE_CATEGORIES,
+  CONTRACT_VARIABLE_CATALOG: CONTRACT_VARS.CONTRACT_VARIABLE_CATALOG,
+  toCanonicalCents: CONTRACT_VARS.toCanonicalCents,
+  formatNumberWithCommas: CONTRACT_VARS.formatNumberWithCommas,
+  formatCurrencyAmount: CONTRACT_VARS.formatCurrencyAmount,
+  formatRmbUpper: CONTRACT_VARS.formatRmbUpper,
+  formatContractAmountUpper: CONTRACT_VARS.formatContractAmountUpper,
+  resolveContractPaymentTerms: CONTRACT_VARS.resolveContractPaymentTerms,
+  resolveContractPartyProfiles: CONTRACT_VARS.resolveContractPartyProfiles,
+  buildContractVariables: CONTRACT_VARS.buildContractVariables,
+  buildContractSampleVariables: CONTRACT_VARS.buildContractSampleVariables,
 };

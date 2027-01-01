@@ -108,7 +108,7 @@ exports.create=function(d){
   else if(link.kind==='quotation'){partyType='customer';partyId=o.customerId;partyName=get('customers',partyId)?.name||'';amount=d.orderTotal(o);}
   else{partyType=link.kind==='sales'?'customer':'supplier';partyId=o.customerId||o.supplierId;partyName=get(partyType==='customer'?'customers':'suppliers',partyId)?.name||'';amount=d.orderTotal(o);}
   if(partyType==='customer'&&partyId&&!d.canSeeCustomer(get('customers',partyId),ctx))fail('无权访问来源客户',403);
-  const currency=link.kind==='sales'?o.currency||'CNY':link.kind==='quotation'?o.currency||d.settings().currency?.sales||'CNY':link.kind==='stock'?(o.currency||(o.srcOrderKind==='sales'?get('sales',o.srcOrderId)?.currency:null)||'CNY'):'CNY';
+  const currency=link.kind==='sales'||link.kind==='purchase'?o.currency||'CNY':link.kind==='quotation'?o.currency||d.settings().currency?.sales||'CNY':link.kind==='stock'?(o.currency||(o.srcOrderKind==='sales'?get('sales',o.srcOrderId)?.currency:o.srcOrderKind==='purchase'?get('purchases',o.srcOrderId)?.currency:null)||'CNY'):'CNY';
   return {currency,kind:link.kind,id:o.id,no:o.no,date:o.date,version:o.version||0,partyType,partyId,partyName,amount,status:o.status,...(link.kind==='sales'?{deliveryTerm:o.deliveryTerm||''}:{}),items:items.map(i=>{const prod=get('products',i.productId)||{};return {productId:i.productId,sku:prod.sku||i.sku||'',name:prod.name||i.name||'',spec:prod.spec||i.spec||'',category:prod.category||'',brand:prod.brand||'',color:prod.color||'',barcode:prod.barcode||'',note:link.kind==='grain'?'':(i.note||i.remark||''),unit:i.unit||prod.unit||'',qty:i.uqty??i.qty,price:link.kind==='stock'&&o.dir==='out'?(i.usale??(i.sale||0)*(i.rate||1)):i.uprice??i.price,amount:i.tax?.grossCents!=null?i.tax.grossCents/100:((i.qty||0)*(link.kind==='stock'&&o.dir==='out'?(i.sale??0):(i.price??0))-(i.lineDiscount||0))};})};
  }
  function sources(ctx,links){if(!Array.isArray(links)||!links.length||links.length>100||new Set(links.map(l=>l.kind+':'+l.id)).size!==links.length)fail('请选择 1～100 张不同来源单');const rows=links.map(l=>source(ctx,l)),f=rows[0];for(const l of links.filter(x=>x.kind==='stock')){const sd=get('stockDocs',l.id);if(links.some(x=>x.id===sd.srcOrderId&&x.kind!=="stock"))fail('不能同时选择原单及其出入库单，避免金额重复');}if(rows.some(r=>r.partyType!==f.partyType||r.partyId!==f.partyId||r.partyName!==f.partyName))fail('合并合同必须为同一往来单位');if(rows.some(r=>r.currency!==f.currency))fail('合同来源币种不同，请分开签订');return rows;}
@@ -131,7 +131,31 @@ exports.create=function(d){
   const taxSum=taxKnown?rows.reduce((s,r)=>s+Number(get(r.kind==='sales'?'sales':'purchases',r.id)?.taxSummary?.taxCents||0),0)/100:null;
   const salesRows=rows.filter(r=>r.kind==='sales');
   const deliveryTerm=contractRich.resolveContractDeliveryTerm(salesRows);
-  const vars={currency:f.currency,company:d.settings().company||'',party:f.partyName,partyContact:partyRec?.contact||'',partyPhone:partyRec?.phone||'',partyAddress:firstSrc?.address||partyRec?.address||'',amount:amount(rows).toFixed(2),shippingFee:totalShip.toFixed(2),deposit:totalDeposit.toFixed(2),discount:totalDisc.toFixed(2),netAmount:netSum==null?'未明确税务口径':netSum.toFixed(2),taxAmount:taxSum==null?'未明确税务口径':taxSum.toFixed(2),remark:firstSrc?.remark||firstSrc?.note||'',deliveryTerm,date:ctx.body.date||today(),no:'{{合同编号}}',orderNo:rows.map(r=>r.no).join('、'),items:rows.map(r=>r.no+'\n'+r.items.map(i=>i.name+' '+i.qty+' '+i.unit).join('\n')).join('\n\n'),itemsTable};
+  const sourceOrders=rows.map(r=>{const c2={sales:'sales',purchase:'purchases',quotation:'quotations'}[r.kind];return c2?get(c2,r.id):null;}).filter(Boolean);
+  const itemsText=rows.map(r=>r.no+'\n'+r.items.map(i=>i.name+' '+i.qty+' '+i.unit).join('\n')).join('\n\n');
+  const vars=contractRich.buildContractVariables({
+    kind,
+    partyType:f.partyType,
+    company:d.settings(),
+    party:partyRec||{name:f.partyName},
+    partyName:f.partyName,
+    orders:sourceOrders,
+    orderAddress:firstSrc?.address||partyRec?.address||'',
+    currency:f.currency,
+    amount:amount(rows),
+    shippingFee:totalShip,
+    deposit:totalDeposit,
+    discount:totalDisc,
+    netAmount:netSum,
+    taxAmount:taxSum,
+    remark:firstSrc?.remark||firstSrc?.note||'',
+    deliveryTerm,
+    date:ctx.body.date||today(),
+    no:'{{合同编号}}',
+    orderNo:rows.map(r=>r.no).join('、'),
+    itemsText,
+    itemsTable,
+  });
   const matSignBlock=tpl?.layout?.signBlock?.enabled?contractRich.materializeContractSignBlock(tpl.layout.signBlock,{kind,partyType:f.partyType,company:d.settings(),party:partyRec||{name:f.partyName}}):undefined;
   const snapLayout=tpl?.layout?{...tpl.layout,...(matSignBlock?{signBlock:matSignBlock}:{})}:(matSignBlock?{signBlock:matSignBlock}:undefined);
   const substVars=s=>String(s||'').replace(/\{\{(\w+)\}\}/g,(x,k)=>vars[k]??x);
@@ -144,13 +168,16 @@ exports.create=function(d){
       sub=contractRich.substituteContractHtml(tpl.bodyHtml,vars,{itemsTableHtml,expectedItemCount:allItems.length,strict:true});
     }catch(e){fail(e.message,400);}
     text=ctx.body.content??sub.text;
-    saveExtra={contentFormat:'richtext',contentHtml:ctx.body.contentHtml??sub.html,richWarnings:sub.warnings||[]};
+    saveExtra={contentFormat:'richtext',contentHtml:ctx.body.contentHtml??sub.html,...(ctx.body.contentHtml==null?{draftSourceHtml:String(tpl.bodyHtml||'')}:{}),richWarnings:sub.warnings||[]};
   }else{
-    const subPlain=contractRich.substituteContractPlainText(tpl?.body||'{{company}}\n{{party}}\n关联单据：{{orderNo}}\n\n{{itemsTable}}\n\n金额：{{amount}}',vars);
+    const rawPlainTpl=tpl?.body||'{{company}}\n{{party}}\n关联单据：{{orderNo}}\n\n{{itemsTable}}\n\n金额：{{amount}}';
+    const subPlain=contractRich.substituteContractPlainText(rawPlainTpl,vars);
     text=subPlain.content;
     if(snapLayout&&snapLayout.itemsTable)snapLayout.itemsTableIndices=subPlain.itemsTableIndices;
     if(ctx.body.contentFormat==='richtext'&&ctx.body.contentHtml!=null){
       saveExtra={contentFormat:'richtext',contentHtml:ctx.body.contentHtml};
+    }else if(ctx.body.content===undefined){
+      saveExtra={draftSource:rawPlainTpl};
     }
   }
   const finalLayout=snapLayout?{...snapLayout}:undefined;
@@ -158,7 +185,7 @@ exports.create=function(d){
     if(Array.isArray(ctx.body.layout?.itemsTableIndices))finalLayout.itemsTableIndices=ctx.body.layout.itemsTableIndices;
     else delete finalLayout.itemsTableIndices;
   }
-  const c=d.saveContract({...ctx,body:{title:str(ctx.body.title,100)||f.partyName+' '+kind,kind,partyType:f.partyType,partyId:f.partyId,partyName:f.partyName,amount:amount(rows),date:vars.date,status:'草稿',content:ctx.body.content??text,tplId:tpl?.id||'',...(finalLayout?{layout:finalLayout}:{}),...saveExtra}},null,true);
+  const c=d.saveContract({...ctx,body:{title:str(ctx.body.title,100)||f.partyName+' '+kind,kind,partyType:f.partyType,partyId:f.partyId,partyName:f.partyName,amount:amount(rows),currency:f.currency,date:vars.date,status:'草稿',content:ctx.body.content??text,tplId:tpl?.id||'',...(finalLayout?{layout:finalLayout}:{}),...saveExtra}},null,true);
   if(tpl&&Array.isArray(tpl.sections)&&tpl.sections.length){
     const secSub=contractRich.substituteContractPlainSections(tpl.sections,vars);
     c.sections=secSub.sections;
