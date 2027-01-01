@@ -1070,7 +1070,7 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
     },
   ];
   const fixedAssets = [
-    { id: 'demo_fa_1', no: 'FA-DEMO-001', code: 'DEMO-FA-001', name: '示例-CNC检测平台', category: '生产设备', buyDate: monthStart, origValue: 36000, salvageRate: 5, lifeMonths: 60, accumDep: 3000, netValue: 33000, depMonths: [], status: '使用中', dept: '生产部', note: '虚构固定资产示例；账面既有累计折旧属于期初迁入的历史累计折旧，购置日期仅用于示例期初起算，不代表历史原始购置日期', remark: '虚构固定资产示例；账面既有累计折旧属于期初迁入的历史累计折旧，购置日期仅用于示例期初起算，不代表历史原始购置日期', createdAt: monthStart },
+    { id: 'demo_fa_1', no: 'FA-DEMO-001', code: 'DEMO-FA-001', name: '示例-CNC检测平台', category: '生产设备', buyDate: monthStart, origValue: 36000, salvageRate: 5, lifeMonths: 60, accumDep: 3000, netValue: 33000, depMonths: [], status: '使用中', dept: '生产部', note: '虚构固定资产示例；账面既有累计折旧属于期初迁入的历史累计折旧，购置日期仅用于示例期初起算，不代表历史原始购置日期', createdAt: monthStart },
   ];
 
   // GL Accounting (Passes accounting.js validateRestore & matches real accounting.js recognition rules!)
@@ -1368,7 +1368,6 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       serviceItems: [{ name: '示例-传感器校准', amount: 180 }], serviceTotal: 180,
       laborFee: 0, otherFee: 0, totalAmount: 180, paid: 0,
       currency: 'CNY', wh: 'w1', storeId: 'w1', technician: '示例-钱技师',
-      note: '虚构进行中维修单；现行维修工单自动入总账在实际收款时确认收入，经营未收款项仍真实列示，不能与总账应收账款（1122）直接相加比较',
       remark: '虚构进行中维修单；现行维修工单自动入总账在实际收款时确认收入，经营未收款项仍真实列示，不能与总账应收账款（1122）直接相加比较', createdAt: dRep2,
     },
   ];
@@ -1386,7 +1385,7 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       grossWeight: 1200, tareWeight: 200, rawNet: 1000, netWeight: 1000, qty: 1000,
       moisture: 12.5, impurity: 0.5, unitPrice: 2.4, baseUnitPrice: 2.4, unitCost: 1.2, grossAmount: 2400, amount: 2400, totalAmount: 2400, paid: 0,
       stockDocId: 'demo_sd_gr1', stockDocNo: sdGr1No,
-      plateNo: '示例A·00001', status: '正常', remark: '虚构粮食过磅入库示例（1000kg=2000斤，2.4元/kg=1.2元/斤）', createdAt: dGrain1,
+      plateNo: '示例A·00001', status: '正常', note: '虚构粮食过磅入库示例（1000kg=2000斤，2.4元/kg=1.2元/斤）', createdAt: dGrain1,
     },
     {
       id: 'demo_grain_2', no: grain2No, dir: 'out', date: dGrain2,
@@ -1398,8 +1397,7 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       moisture: 12.5, impurity: 0.5, unitPrice: 2.8, baseUnitPrice: 2.8, unitCost: 1.2, grossAmount: 560, amount: 560, totalAmount: 560, paid: 0,
       stockDocId: 'demo_sd_gr2', stockDocNo: sdGr2No,
       freightPayer: '公司支付', status: '正常',
-      note: '虚构粮食出库销售示例（200kg=400斤，2.8元/kg=1.4元/斤）；现行粮食销售自动入总账在实际收款时确认收入，经营未收款项仍真实列示，不能与总账应收账款（1122）直接相加比较',
-      remark: '虚构粮食出库销售示例（200kg=400斤，2.8元/kg=1.4元/斤）；现行粮食销售自动入总账在实际收款时确认收入，经营未收款项仍真实列示，不能与总账应收账款（1122）直接相加比较', createdAt: dGrain2,
+      note: '虚构粮食出库销售示例（200kg=400斤，2.8元/kg=1.4元/斤）；现行粮食销售自动入总账在实际收款时确认收入，经营未收款项仍真实列示，不能与总账应收账款（1122）直接相加比较', createdAt: dGrain2,
     },
   ];
   const grainTransports = [

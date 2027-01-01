@@ -2853,6 +2853,11 @@ function demoAccountingScopeNoteHtml(scope = 'gl', id = '') {
   }
   return `<div class="demo-scope-note"${idAttr}><span class="badge orange plain" style="margin-right:6px">示例账套口径说明</span><span>现行粮食销售与维修工单的自动入总账规则在实际收款时确认收入，经营未收款项仍真实列示于各自台账，不能与总账应收账款（1122）直接相加比较；此说明仅帮助理解当前示例账套，不构成新的通用会计政策，不改变现有核算引擎或正式账套默认行为。</span></div>`;
 }
+function recordNoteText(rec, primary, legacy) {
+  if (!rec || typeof rec !== 'object') return '';
+  if (Object.hasOwn(rec, primary) && rec[primary] !== undefined && rec[primary] !== null) return String(rec[primary]);
+  return rec[legacy] != null ? String(rec[legacy]) : '';
+}
 async function switchToCompanyCode(code) {
   try {
     const r = await api('POST', '/api/portal/switch', { company: code });
@@ -20315,7 +20320,7 @@ async function pageAccounting(){
     </div>
     <div class="grid g3 mb">${kpi('资产原值',money(totalOrig),'box','primary')}${kpi('累计折旧/摊销',money(totalDep),'wallet','orange')}${kpi('账面净值',money(totalNet),'coin','green')}</div>
     <div class="table-wrap"><table class="tbl compact"><thead><tr><th>编号</th><th>类型</th><th>名称</th><th>类别</th><th>购置日期</th><th class="num">原值</th><th class="num">年限(月)</th><th class="num">累计折旧/摊销</th><th class="num">净值</th><th>状态</th><th>操作</th></tr></thead><tbody>
-    ${shown.map(a=>`<tr><td><b>${esc(a.no)}</b></td><td>${badge(a.assetKind==='intangible'?'无形资产':'固定资产',a.assetKind==='intangible'?'purple plain':'blue plain')}</td><td>${esc(a.name)}${(a.note||a.remark)?`<div class="sub-t">${esc(a.note||a.remark)}</div>`:''}</td><td>${esc(a.category||'')}</td><td>${esc(a.buyDate||a.date||'')}</td><td class="num">${money(a.origValue)}</td><td class="num">${a.lifeMonths||36}</td><td class="num">${money(a.accumDep||0)}</td><td class="num"><b>${money(a.netValue??Math.max(0,(a.origValue||0)-(a.accumDep||0)))}</b></td><td>${badge(a.status||'使用中',a.status==='使用中'?'green':'gray')}</td><td><div class="ops"><button class="tbtn" data-ga-hist="${a.id}">台账</button>${can('finance')?`<button class="tbtn danger-text" data-ga-del="${a.id}">删除</button>`:''}</div></td></tr>`).join('')||'<tr><td colspan="11" class="empty">暂无资产卡片</td></tr>'}
+    ${shown.map(a=>{const faNote=recordNoteText(a,'note','remark');return `<tr><td><b>${esc(a.no)}</b></td><td>${badge(a.assetKind==='intangible'?'无形资产':'固定资产',a.assetKind==='intangible'?'purple plain':'blue plain')}</td><td>${esc(a.name)}${faNote?`<div class="sub-t" style="max-width:340px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(faNote)}">${esc(faNote)}</div>`:''}</td><td>${esc(a.category||'')}</td><td>${esc(a.buyDate||a.date||'')}</td><td class="num">${money(a.origValue)}</td><td class="num">${a.lifeMonths||36}</td><td class="num">${money(a.accumDep||0)}</td><td class="num"><b>${money(a.netValue??Math.max(0,(a.origValue||0)-(a.accumDep||0)))}</b></td><td>${badge(a.status||'使用中',a.status==='使用中'?'green':'gray')}</td><td><div class="ops"><button class="tbtn" data-ga-hist="${a.id}">台账</button>${can('finance')?`<button class="tbtn danger-text" data-ga-del="${a.id}">删除</button>`:''}</div></td></tr>`;}).join('')||'<tr><td colspan="11" class="empty">暂无资产卡片</td></tr>'}
     </tbody></table></div>`;
     $$('[data-ga-f]').forEach(b=>b.onclick=()=>{ui.glAssetKind=b.dataset.gaF;pageAccounting();});
     const openAssetNew = kind => formModal({
@@ -20345,7 +20350,8 @@ async function pageAccounting(){
     $$('[data-ga-hist]').forEach(b=>b.onclick=()=>{
       const a=byId(allAssets,b.dataset.gaHist);if(!a)return;
       const hs=Array.isArray(a.depHistory)?a.depHistory:[];
-      openModal(modalHead(`折旧/摊销明细台账 · ${esc(a.no)} ${esc(a.name)}`)+`<div class="m-body">${(a.note||a.remark)?`<p class="sub-t" style="margin-bottom:8px">备注：${esc(a.note||a.remark)}</p>`:''}<table class="tbl compact"><thead><tr><th>月份</th><th>日期</th><th>类型</th><th class="num">本期计提</th><th class="num">累计</th><th class="num">净值</th><th>操作人</th></tr></thead><tbody>${hs.map(h=>`<tr><td>${esc(h.month)}</td><td>${esc(h.date)}</td><td>${esc(h.kind)}</td><td class="num">${money(h.amount)}</td><td class="num">${money(h.accumAfter)}</td><td class="num">${money(h.netAfter)}</td><td>${esc(h.operator||'')}</td></tr>`).join('')||'<tr><td colspan="7" class="empty">暂无计提记录</td></tr>'}</tbody></table></div>`,'lg');
+      const faNote=recordNoteText(a,'note','remark');
+      openModal(modalHead(`折旧/摊销明细台账 · ${esc(a.no)} ${esc(a.name)}`)+`<div class="m-body">${faNote?`<p class="sub-t" style="margin-bottom:8px;white-space:pre-wrap;overflow-wrap:anywhere">备注：${esc(faNote)}</p>`:''}<table class="tbl compact"><thead><tr><th>月份</th><th>日期</th><th>类型</th><th class="num">本期计提</th><th class="num">累计</th><th class="num">净值</th><th>操作人</th></tr></thead><tbody>${hs.map(h=>`<tr><td>${esc(h.month)}</td><td>${esc(h.date)}</td><td>${esc(h.kind)}</td><td class="num">${money(h.amount)}</td><td class="num">${money(h.accumAfter)}</td><td class="num">${money(h.netAfter)}</td><td>${esc(h.operator||'')}</td></tr>`).join('')||'<tr><td colspan="7" class="empty">暂无计提记录</td></tr>'}</tbody></table></div>`,'lg');
     });
     $$('[data-ga-del]').forEach(b=>b.onclick=()=>confirmBox('确认删除该资产卡片？',async()=>{await mutate('DELETE','/api/fixed-assets/'+b.dataset.gaDel,undefined,'已删除');pageAccounting();},{danger:true}));
     return;
@@ -25024,7 +25030,7 @@ function pageAgri() {
     {t:'结算 / 已结', cls:'num', r:o => { const up = Math.max(0, +(o.totalAmount - (o.settlementReduction||0) - (o.paid || 0)).toFixed(2)); return `<b>${money(o.totalAmount)}</b><div class="sub-t ${up > 0.001 ? 'neg' : 'pos'}">已结 ${money(o.paid || 0)}</div>`; }, s:o => o.totalAmount},
     {t:'状态', r:o => badge(o.status) + (o.photos && o.photos.length ? ` <span class="badge blue plain">图${o.photos.length}</span>` : '') + (o.splits && o.splits.length ? ` <span class="badge purple plain">分摊${o.splits.length}户</span>` : '')},
     {t:'操作', r:o => { const up = o.totalAmount - (o.settlementReduction||0) - (o.paid || 0); return `<div class="ops">${tbtn('查看', 'grainView', o.id)}${can('grain.create')&&o.status!=='已作废'&& !(o.paid > 0.001) ? tbtn('修改', 'grainEdit', o.id) : ''}${can('grain.pay')&&o.status === '正常' && up > 0.001 ? tbtn(o.dir === 'out' ? '收款' : '付款', 'grainPay', o.id, 'primary') : ''}${tbtn('打印', 'grainPrint', o.id)}${can('grain.void')&&o.status !== '已作废' && !(o.paid > 0.001) ? tbtn('作废', 'grainVoid', o.id, 'danger-text') : ''}${can('grain.delete')&&o.status === '已作废' ? tbtn('删除', 'grainDel', o.id, 'danger-text') : ''}</div>`; }}
-  ], exp:{name:'粮食购销过磅台账', cols:[['单号', o => o.no], ['方向', o => o.dir === 'out' ? '出库' : '入库'], ['类别', o => o.category || ''], ['日期', o => o.date], ['往来方', o => o.farmerName], ['电话', o => o.farmerPhone], ['车牌号', o => o.plateNo], ['品种', o => o.productName], ['单位', o => o.unit], ['仓库', o => whName(o.wh)], ['毛重', o => o.grossWeight], ['皮重', o => o.tareWeight], ['水份%', o => o.moisture], ['标准水份%', o => o.stdMoisture], ['杂质%', o => o.impurity], ['结算净重', o => o.netWeight], ['单价', o => o.unitPrice], ['运费', o => o.freightFee || 0], ['结算总额', o => o.totalAmount], ['已结金额', o => o.paid], ['状态', o => o.status], ['备注', o => o.note]]}});
+  ], exp:{name:'粮食购销过磅台账', cols:[['单号', o => o.no], ['方向', o => o.dir === 'out' ? '出库' : '入库'], ['类别', o => o.category || ''], ['日期', o => o.date], ['往来方', o => o.farmerName], ['电话', o => o.farmerPhone], ['车牌号', o => o.plateNo], ['品种', o => o.productName], ['单位', o => o.unit], ['仓库', o => whName(o.wh)], ['毛重', o => o.grossWeight], ['皮重', o => o.tareWeight], ['水份%', o => o.moisture], ['标准水份%', o => o.stdMoisture], ['杂质%', o => o.impurity], ['结算净重', o => o.netWeight], ['单价', o => o.unitPrice], ['运费', o => o.freightFee || 0], ['结算总额', o => o.totalAmount], ['已结金额', o => o.paid], ['状态', o => o.status], ['备注', o => recordNoteText(o, 'note', 'remark')]]}});
 }
 function grainPriceDefault(p,dir,unit){
   const price=dir==='out'?(p.price??p.cost):p.cost;
@@ -25292,7 +25298,7 @@ function grainModal(dir = 'in') {
 }
 function grainView(id) {
   const o = byId(db.grainDocs || [], id); if (!o) return toast('粮食单据不存在', 'error');
-  const isOut = o.dir === 'out', pays = grainFinPays(o), up = Math.max(0, +(o.totalAmount - (o.settlementReduction||0) - (o.paid || 0)).toFixed(2));
+  const isOut = o.dir === 'out', pays = grainFinPays(o), up = Math.max(0, +(o.totalAmount - (o.settlementReduction||0) - (o.paid || 0)).toFixed(2)), gNote = recordNoteText(o, 'note', 'remark');
   openModal(`${modalHead((isOut ? '售粮单详情' : '收粮单详情') + ' · ' + o.no + ' ' + badge(o.status))}
   <div class="m-body"><div class="print-area doc">
     <h2>${esc(db.settings.company)}</h2><div class="doc-sub">粮食${isOut ? '销售出库' : '收购入库'}过磅结算单 · ${esc(o.no)}${o.category ? ' · ' + esc(o.category) : ''}</div>
@@ -25313,7 +25319,7 @@ function grainView(id) {
     ${o.signature ? `<div style="margin-top:10px"><span class="sub-t">手写签字：</span><img src="${esc(o.signature)}" style="max-height:60px;vertical-align:middle;border:1px solid var(--border);border-radius:6px;background:#fff;padding:4px"></div>` : ''}
     <div class="doc-sum"><div>已结金额：<b class="pos">${money(o.paid || 0)}</b></div><div>待结尾款：<b class="${up > 0.001 ? 'neg' : 'pos'}">${money(up)}</b></div></div>
     ${(() => { const relInvs = (db.invoices || []).filter(iv => iv.status !== '已作废' && invoiceLinksOf(iv).some(l => l.orderKind === 'grain' && l.orderId === o.id)); return relInvs.length ? `<div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:var(--panel2);font-size:12px"><b>关联发票（${relInvs.length}张）：</b>${relInvs.map(iv => `<span class="badge blue plain" style="margin-right:6px">${esc(iv.invNo || iv.no)} · ${money(iv.amount)} · ${esc(iv.status)}</span>`).join('')}</div>` : ''; })()}
-    ${o.note ? `<p style="margin-top:10px;color:var(--muted)">备注：${esc(o.note)}</p>` : ''}
+    ${gNote ? `<p style="margin-top:10px;color:var(--muted);white-space:pre-wrap;overflow-wrap:anywhere">备注：${esc(gNote)}</p>` : ''}
     ${pays.length ? `<h4 style="margin:16px 0 8px">结算记录</h4><table class="tbl compact"><tbody>${pays.map(f => `<tr><td>${f.date}</td><td>${esc(acctName(f))}</td><td class="num">${money(f.amount)}</td><td class="sub-t">${esc(f.note || '')}</td><td style="width:1%"><div class="ops">${o.status === '正常' ? tbtn('删除', 'grainDelPay', o.id + '|' + f.id, 'danger-text') : ''}</div></td></tr>`).join('')}</tbody></table>` : ''}
   </div></div>
   <div class="m-foot" style="flex-wrap:wrap"><span style="margin-right:auto;display:flex;gap:8px">${o.status === '正常' && !(o.paid > 0.001) ? `<button class="btn danger-text" data-act="grainVoid" data-id="${o.id}">作废</button>` : ''}${o.status === '已作废' && can('grain.delete') ? `<button class="btn danger-text" data-act="grainDel" data-id="${o.id}">删除单据</button>` : ''}${o.status === '正常' && up > 0.001 ? `<button class="btn primary" data-act="grainPay" data-id="${o.id}">${ic('coin')}${isOut ? '登记收款' : '登记预付款'}</button>` : ''}${o.status !== '已作废' && can('invoice.edit') ? `<button class="btn" data-act="grainInv" data-id="${o.id}">${ic('receipt')}登记发票</button>` : ''}${o.status !== '已作废' && can('grain.create') ? `<button class="btn" data-act="grainLinkParty" data-id="${o.id}">关联往来档案</button>` : ''}${o.status === '正常' ? `<button class="btn" id="grSignBtn">${o.signature ? '重新签字' : '手写签字'}</button>` : ''}</span>
@@ -25332,7 +25338,7 @@ function grainPrint(id, paperOverride) {
   const modeLabel = o.calcMode === 'dry' ? '湿折干' : o.calcMode === 'price' ? '按点扣价' : '按比例扣重';
   const fFee = +(o.freightFee || 0), fDeduct = o.freightPayer === 'self' && fFee > 0 ? fFee : 0;
   const grossAmt = o.grossAmount != null ? +o.grossAmount : +(o.totalAmount + fDeduct).toFixed(2);
-  const paid = +(o.paid || 0), unpaid = Math.max(0, +(o.totalAmount - (o.settlementReduction||0) - paid).toFixed(2));
+  const paid = +(o.paid || 0), unpaid = Math.max(0, +(o.totalAmount - (o.settlementReduction||0) - paid).toFixed(2)), gNote = recordNoteText(o, 'note', 'remark');
   if (isReceiptPaper(paper)) {
     const body = `<div class="slip-receipt ${paper === 'pos58' ? 'w58' : 'w80'}">
       <div class="rc-hd"><h1>${esc(db.settings.company)}</h1><h2>${title}${o.category ? '（' + esc(o.category) + '）' : ''}</h2></div>
@@ -25354,7 +25360,7 @@ function grainPrint(id, paperOverride) {
       ${fDeduct > 0 ? `<div class="rc-row"><span>减：垫付运费</span><span>-${money(fDeduct)}</span></div>` : ''}
       <div class="rc-row rc-tot"><span>${isOut ? '应收' : '应付'}总额</span><span>${money(o.totalAmount)}</span></div>
       <div class="rc-row"><span>已结 / 待结</span><span>${money(paid)} / ${money(unpaid)}</span></div>
-      ${o.note ? `<div class="rc-hr"></div><div>备注：${esc(o.note)}</div>` : ''}
+      ${gNote ? `<div class="rc-hr"></div><div style="white-space:pre-wrap;overflow-wrap:anywhere">备注：${esc(gNote)}</div>` : ''}
       <div class="rc-hr"></div>
       ${receiptBarcodeSvg(o.no)}
       <div class="rc-row" style="margin-top:8px"><span>司磅：${esc(o.handler || o.creator || '')}</span><span>签字：________</span></div>
@@ -25371,7 +25377,7 @@ function grainPrint(id, paperOverride) {
   <tbody><tr><td>${esc(o.productName)}</td><td class="c">${esc(o.unit)}</td><td class="r">${num(o.grossWeight)}</td><td class="r">${num(o.tareWeight)}</td><td class="r">${num(o.rawNet)}</td><td class="c">${o.moisture}% / ${o.stdMoisture}%</td><td class="c">${o.impurity}%</td><td class="r">${num(o.deductWeight || 0)}</td><td class="r"><b>${num(o.netWeight)}</b></td><td class="r">¥${(+o.unitPrice || 0).toFixed(3)}</td><td class="r"><b>${money(grossAmt)}</b></td></tr>
   ${fFee > 0 ? `<tr><td colspan="11" class="r">运费：${money(fFee)}（${o.freightPayer === 'self' ? `我方垫付，结算扣除 -${money(fDeduct)}` : '对方自付'}）</td></tr>` : ''}
   <tr><td colspan="11"><b>${isOut ? '应收' : '应付'}结算总额：${money(o.totalAmount)}</b>　大写：<b>${rmbUpper(o.totalAmount)}</b>　（已结 ${money(paid)}${o.settlementReduction?"，差额 "+money(-o.settlementReduction):""}，待结尾款 ${money(unpaid)}）</td></tr>
-  ${o.note ? `<tr><td colspan="11">备注：${esc(o.note)}</td></tr>` : ''}</tbody></table>
+  ${gNote ? `<tr><td colspan="11" style="white-space:pre-wrap;overflow-wrap:anywhere">备注：${esc(gNote)}</td></tr>` : ''}</tbody></table>
   ${splitsHtml}
   <div class="s-sign" style="margin-top:22px"><span>司磅员：${esc(o.handler || o.creator || '')}</span><span>质检员：</span><span>财务：</span><span>${isOut ? '客户' : '农户 / 收款人'}签字：${o.signature ? `<img src="${esc(o.signature)}" style="height:30px;vertical-align:middle;margin-left:4px">` : ''}</span></div>
   <div class="foot">打印人：${esc(ME.name)} · ${fmtTime(new Date())}</div></div>`;
@@ -27530,7 +27536,7 @@ function repairView(id) {
       <div>${canCost() ? `<span class="sub-t">第三方外协 / 实际毛利：</span>${o.outsourceCost > 0 || o.outsourceVendor ? `<b>${esc(o.outsourceVendor || '外协')}</b> · 成本 ${money(o.outsourceCost || 0, rCur)} ${o.outsourcePaid ? badge('已结算', 'green') : badge('待结算', 'orange')}` : '<span class="sub-t">无外协</span>'} · 毛利 <b>${money(o.grossMargin != null ? o.grossMargin : (+o.totalAmount || 0) - (o.parts || []).reduce((s, i) => s + (+i.cost || 0) * (+i.qty || 0), 0) - (o.serviceItems || []).reduce((s, i) => s + (+i.cost || 0), 0) - (o.repairItems || []).reduce((s, i) => s + (+i.cost || 0), 0) - (+o.outsourceCost || 0), rCur)}</b>${o.status !== '已作废' && o.outsourceCost > 0 && !o.outsourcePaid && can('finance') ? ` <button type="button" class="tbtn primary" id="rpOutsourcePayBtn">结算外协费</button>` : ''}${o.status !== '已作废' && o.outsourcePaid && (isAdmin() || can('finance')) ? ` <button type="button" class="tbtn danger-text" id="rpOutsourceUndoBtn">撤销外协结算</button>` : ''}` : `<span class="sub-t">第三方外协：</span>${o.outsourceVendor ? `<b>${esc(o.outsourceVendor)}</b>` : '<span class="sub-t">无外协</span>'}`}</div>
       <div class="span2"><span class="sub-t">故障现象：</span>${esc(o.faultDesc || '-')}</div>
       <div class="span2"><span class="sub-t">检测诊断：</span>${esc(o.diagnosis || '-')}</div>
-      ${(o.note || o.remark) ? `<div class="span2"><span class="sub-t">备注：</span>${esc(o.note || o.remark)}</div>` : ''}
+      ${(() => { const repNote = recordNoteText(o, 'remark', 'note'); return repNote ? `<div class="span2" style="white-space:pre-wrap;overflow-wrap:anywhere"><span class="sub-t">备注：</span>${esc(repNote)}</div>` : ''; })()}
     </div>
     <div class="line-head"><b>配件领料清单</b><span style="display:flex;gap:10px;align-items:center;margin-left:auto">${o.stockDocNo ? `<a class="link" data-act="docView" data-id="${esc(o.stockDocId)}">关联出库单 ${esc(o.stockDocNo)}</a>` : ''}${o.autoPurchaseNo ? `<span class="badge orange plain">缺料已生采购单 ${esc(o.autoPurchaseNo)}</span>` : ''}${editable && can('inv.out') ? `<button type="button" class="btn sm" id="rpAddPart">${ic('plus')}追加领料配件</button>` : ''}</span></div>
     ${partsHtml}

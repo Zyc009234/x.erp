@@ -653,22 +653,30 @@ test('I9 (Round 4 P2): Demo accounting scope notes are state-independent, demo-o
   const ds = demoSeed.buildDemoDataset({ todayStr, adminUserId: 'u_admin', adminName: '管理员' });
   const fa1 = ds.data.fixedAssets.find(a => a.id === 'demo_fa_1');
   const rep2 = ds.data.repairOrders.find(r => r.id === 'demo_rep_2');
+  const grain1 = ds.data.grainDocs.find(g => g.id === 'demo_grain_1');
   const grain2 = ds.data.grainDocs.find(g => g.id === 'demo_grain_2');
-  assert.ok(fa1 && rep2 && grain2);
+  assert.ok(fa1 && rep2 && grain1 && grain2);
   assert.equal(fa1.buyDate, monthStart, 'demo_fa_1.buyDate must stay monthStart for audit-v216 compatibility');
 
   const staleNums = /\b(560|180|2876|33000|3000)\b/;
-  for (const [label, rec] of [['demo_fa_1', fa1], ['demo_rep_2', rep2], ['demo_grain_2', grain2]]) {
-    assert.ok(rec.note && rec.remark, `${label} must set both note and remark`);
-    assert.equal(rec.note, rec.remark, `${label} note and remark must stay consistent`);
-    assert.doesNotMatch(rec.remark, staleNums, `${label} remark must not hardcode mutable amounts`);
-  }
-  assert.match(fa1.remark, /期初迁入的历史累计折旧/);
-  assert.match(fa1.remark, /不代表历史原始购置日期/);
+  // Single canonical field per entity (no redundant unsynchronized dual note+remark)
+  assert.ok(fa1.note, 'demo_fa_1 must set canonical note');
+  assert.equal(Object.hasOwn(fa1, 'remark'), false, 'demo_fa_1 must not duplicate remark');
+  assert.doesNotMatch(fa1.note, staleNums, 'demo_fa_1 note must not hardcode mutable amounts');
+  assert.ok(rep2.remark, 'demo_rep_2 must set canonical remark');
+  assert.equal(Object.hasOwn(rep2, 'note'), false, 'demo_rep_2 must not duplicate note');
+  assert.doesNotMatch(rep2.remark, staleNums, 'demo_rep_2 remark must not hardcode mutable amounts');
+  assert.ok(grain1.note, 'demo_grain_1 must set canonical note');
+  assert.equal(Object.hasOwn(grain1, 'remark'), false, 'demo_grain_1 must not duplicate remark');
+  assert.ok(grain2.note, 'demo_grain_2 must set canonical note');
+  assert.equal(Object.hasOwn(grain2, 'remark'), false, 'demo_grain_2 must not duplicate remark');
+  assert.doesNotMatch(grain2.note, staleNums, 'demo_grain_2 note must not hardcode mutable amounts');
+  assert.match(fa1.note, /期初迁入的历史累计折旧/);
+  assert.match(fa1.note, /不代表历史原始购置日期/);
   assert.match(rep2.remark, /实际收款时确认收入/);
   assert.match(rep2.remark, /1122/);
-  assert.match(grain2.remark, /实际收款时确认收入/);
-  assert.match(grain2.remark, /1122/);
+  assert.match(grain2.note, /实际收款时确认收入/);
+  assert.match(grain2.note, /1122/);
 
   // 2. Check strict demo-only guard in index.html
   assert.match(indexHtml, /function isActiveDemoLedger\(\)/);
@@ -694,7 +702,7 @@ test('I9 (Round 4 P2): Demo accounting scope notes are state-independent, demo-o
     es: JSON.parse(fs.readFileSync(path.join(ROOT, 'src', 'vendor', 'i18n-es.json'), 'utf8')),
   };
   const i18n = createI18n({ catalogs });
-  i18n.setBusinessValues([fa1.remark, rep2.remark, grain2.remark]);
+  i18n.setBusinessValues([fa1.note, rep2.remark, grain2.note]);
   for (const lang of ['zh-TW', 'en', 'es']) {
     await i18n.setLanguage(lang);
     for (const src of scopeTexts) {
@@ -720,6 +728,126 @@ test('I9 (Round 4 P2): Demo accounting scope notes are state-independent, demo-o
     assert.equal((head.data.fixedAssets || []).filter(a => String(a.id).startsWith('demo_')).length, 0);
     assert.equal((head.data.repairOrders || []).filter(r => String(r.id).startsWith('demo_')).length, 0);
     assert.equal((head.data.grainDocs || []).filter(g => String(g.id).startsWith('demo_')).length, 0);
+  } finally {
+    await s.stop();
+  }
+});
+
+test('I10 (Round 5 P2): Canonical remark/note precedence respects explicit empty string, preserves legacy fallback, survives edit/clear/backup/restore', async () => {
+  const vm = await import('node:vm');
+  const indexHtml = fs.readFileSync(path.join(ROOT, 'src', 'index.html'), 'utf8');
+  const m = indexHtml.match(/function recordNoteText\(rec,\s*primary,\s*legacy\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(m, 'src/index.html must define recordNoteText');
+  const recordNoteText = vm.runInNewContext(`(${m[0]})`);
+
+  // 1. Exact production helper precedence check (explicit empty wins, legacy only when canonical absent/nullish)
+  assert.equal(recordNoteText({ remark: '更新备注', note: '旧note' }, 'remark', 'note'), '更新备注');
+  assert.equal(recordNoteText({ remark: '', note: '旧note' }, 'remark', 'note'), '');
+  assert.equal(recordNoteText({ note: '历史note' }, 'remark', 'note'), '历史note');
+  assert.equal(recordNoteText({ note: '更新备注', remark: '旧remark' }, 'note', 'remark'), '更新备注');
+  assert.equal(recordNoteText({ note: '', remark: '旧remark' }, 'note', 'remark'), '');
+  assert.equal(recordNoteText({ remark: '历史remark' }, 'note', 'remark'), '历史remark');
+  assert.equal(recordNoteText(null, 'note', 'remark'), '');
+
+  // 2. Demo ledger live HTTP/SQLite edit -> clear -> backup/restore round-trip
+  const p = await startPortalDemo();
+  try {
+    const d0 = await ok(p.base, p.token, 'GET', '/api/data');
+    const rep0 = d0.data.repairOrders.find(r => r.id === 'demo_rep_2');
+    const fa0 = d0.data.fixedAssets.find(a => a.id === 'demo_fa_1');
+    const gr0 = d0.data.grainDocs.find(g => g.id === 'demo_grain_2');
+    assert.ok(rep0.remark && !Object.hasOwn(rep0, 'note'));
+    assert.ok(fa0.note && !Object.hasOwn(fa0, 'remark'));
+    assert.ok(gr0.note && !Object.hasOwn(gr0, 'remark'));
+
+    // Repair: edit -> clear
+    await ok(p.base, p.token, 'PUT', '/api/repairs/demo_rep_2', { remark: '正常更新的维修备注' });
+    let d1 = await ok(p.base, p.token, 'GET', '/api/data');
+    assert.equal(recordNoteText(d1.data.repairOrders.find(r => r.id === 'demo_rep_2'), 'remark', 'note'), '正常更新的维修备注');
+    await ok(p.base, p.token, 'PUT', '/api/repairs/demo_rep_2', { remark: '' });
+    d1 = await ok(p.base, p.token, 'GET', '/api/data');
+    assert.equal(d1.data.repairOrders.find(r => r.id === 'demo_rep_2').remark, '');
+    assert.equal(recordNoteText(d1.data.repairOrders.find(r => r.id === 'demo_rep_2'), 'remark', 'note'), '');
+
+    // Fixed Asset: edit -> clear
+    const faBase = { name: fa0.name, category: fa0.category, buyDate: fa0.buyDate, origValue: fa0.origValue, salvageRate: fa0.salvageRate, lifeMonths: fa0.lifeMonths, accumDep: fa0.accumDep, dept: fa0.dept, status: fa0.status };
+    await ok(p.base, p.token, 'PUT', '/api/fixed-assets/demo_fa_1', { ...faBase, note: '正常更新的资产备注' });
+    d1 = await ok(p.base, p.token, 'GET', '/api/data');
+    assert.equal(recordNoteText(d1.data.fixedAssets.find(a => a.id === 'demo_fa_1'), 'note', 'remark'), '正常更新的资产备注');
+    await ok(p.base, p.token, 'PUT', '/api/fixed-assets/demo_fa_1', { ...faBase, note: '' });
+    d1 = await ok(p.base, p.token, 'GET', '/api/data');
+    assert.equal(d1.data.fixedAssets.find(a => a.id === 'demo_fa_1').note, '');
+    assert.equal(recordNoteText(d1.data.fixedAssets.find(a => a.id === 'demo_fa_1'), 'note', 'remark'), '');
+
+    // Grain doc: edit -> clear
+    await ok(p.base, p.token, 'PUT', '/api/graindocs/demo_grain_2', { note: '正常更新的粮单备注' });
+    d1 = await ok(p.base, p.token, 'GET', '/api/data');
+    assert.equal(recordNoteText(d1.data.grainDocs.find(g => g.id === 'demo_grain_2'), 'note', 'remark'), '正常更新的粮单备注');
+    await ok(p.base, p.token, 'PUT', '/api/graindocs/demo_grain_2', { note: '' });
+    d1 = await ok(p.base, p.token, 'GET', '/api/data');
+    assert.equal(d1.data.grainDocs.find(g => g.id === 'demo_grain_2').note, '');
+    assert.equal(recordNoteText(d1.data.grainDocs.find(g => g.id === 'demo_grain_2'), 'note', 'remark'), '');
+
+    // Backup & restore preserves cleared empty strings
+    const bk = await ok(p.base, p.token, 'GET', '/api/backup');
+    await ok(p.base, p.token, 'POST', '/api/restore', bk);
+    const d2 = await ok(p.base, p.token, 'GET', '/api/data');
+    assert.equal(recordNoteText(d2.data.repairOrders.find(r => r.id === 'demo_rep_2'), 'remark', 'note'), '');
+    assert.equal(recordNoteText(d2.data.fixedAssets.find(a => a.id === 'demo_fa_1'), 'note', 'remark'), '');
+    assert.equal(recordNoteText(d2.data.grainDocs.find(g => g.id === 'demo_grain_2'), 'note', 'remark'), '');
+  } finally {
+    await p.stop();
+  }
+
+  // 3. Formal ledger create/edit/clear + legacy-only fallback preservation
+  const s = await startServer();
+  try {
+    await ok(s.base, s.token, 'PUT', '/api/settings', {
+      modules: ['dashboard', 'inventory', 'products', 'sales', 'purchase', 'parties', 'finance', 'reports', 'repair', 'agri'],
+    });
+    const gp = await ok(s.base, s.token, 'POST', '/api/products', { sku: 'GR-TEST-01', name: '测试小麦', unit: 'kg', cost: 2, price: 3 });
+    const fRep = await ok(s.base, s.token, 'POST', '/api/repairs', {
+      customerName: '正式客户', deviceName: '测试设备', faultDesc: '无法开机', date: '2026-12-20', remark: '初始维修备注',
+    });
+    await ok(s.base, s.token, 'PUT', `/api/repairs/${fRep.id}`, { remark: '修改后维修备注' });
+    await ok(s.base, s.token, 'PUT', `/api/repairs/${fRep.id}`, { remark: '' });
+    const fFa = await ok(s.base, s.token, 'POST', '/api/fixed-assets', {
+      name: '正式测试资产', category: '电子设备', buyDate: '2026-12-20', origValue: 1000, lifeMonths: 36, note: '初始资产备注',
+    });
+    await ok(s.base, s.token, 'PUT', `/api/fixed-assets/${fFa.id}`, {
+      name: fFa.name, category: fFa.category, buyDate: fFa.buyDate, origValue: fFa.origValue, lifeMonths: fFa.lifeMonths, note: '修改后资产备注',
+    });
+    await ok(s.base, s.token, 'PUT', `/api/fixed-assets/${fFa.id}`, {
+      name: fFa.name, category: fFa.category, buyDate: fFa.buyDate, origValue: fFa.origValue, lifeMonths: fFa.lifeMonths, note: '',
+    });
+    const fGr = await ok(s.base, s.token, 'POST', '/api/graindocs', {
+      dir: 'in', date: '2026-12-20', farmerName: '测试农户', productId: gp.id, wh: 'w1',
+      grossWeight: 500, tareWeight: 100, moisture: 12, impurity: 0, unitPrice: 2.5, note: '初始粮单备注',
+    });
+    await ok(s.base, s.token, 'PUT', `/api/graindocs/${fGr.id}`, { note: '修改后粮单备注' });
+    await ok(s.base, s.token, 'PUT', `/api/graindocs/${fGr.id}`, { note: '' });
+
+    const bk = await ok(s.base, s.token, 'GET', '/api/backup');
+    // Inject legacy records carrying ONLY alternate field alongside cleared canonical records
+    bk.data.repairOrders.push({ id: 'leg_rep_1', no: 'WX-LEG-1', status: '待检测', date: '2026-12-10', customerName: '旧客户', deviceName: '旧设备', note: '历史仅note维修记录' });
+    bk.data.fixedAssets.push({ id: 'leg_fa_1', no: 'FA-LEG-1', name: '旧资产', category: '电子设备', buyDate: '2026-12-10', origValue: 500, lifeMonths: 36, accumDep: 0, netValue: 500, status: '使用中', remark: '历史仅remark资产记录' });
+    bk.data.grainDocs.push({ id: 'leg_gr_1', no: 'GR-LEG-1', dir: 'in', status: '正常', date: '2026-12-10', farmerName: '旧农户', productId: gp.id, productName: gp.name, wh: 'w1', unit: 'kg', grossWeight: 200, tareWeight: 100, rawNet: 100, netWeight: 100, moisture: 12, impurity: 0, unitPrice: 2, totalAmount: 200, paid: 0, remark: '历史仅remark粮单记录' });
+    // Also simulate a cleared record that still carries a stale alternate field
+    const rr = bk.data.repairOrders.find(r => r.id === fRep.id);
+    rr.note = '陈旧note';
+    const rfa = bk.data.fixedAssets.find(a => a.id === fFa.id);
+    rfa.remark = '陈旧remark';
+    const rgr = bk.data.grainDocs.find(g => g.id === fGr.id);
+    rgr.remark = '陈旧remark';
+    await ok(s.base, s.token, 'POST', '/api/restore', bk);
+
+    const after = await ok(s.base, s.token, 'GET', '/api/data');
+    assert.equal(recordNoteText(after.data.repairOrders.find(r => r.id === fRep.id), 'remark', 'note'), '');
+    assert.equal(recordNoteText(after.data.fixedAssets.find(a => a.id === fFa.id), 'note', 'remark'), '');
+    assert.equal(recordNoteText(after.data.grainDocs.find(g => g.id === fGr.id), 'note', 'remark'), '');
+    assert.equal(recordNoteText(after.data.repairOrders.find(r => r.id === 'leg_rep_1'), 'remark', 'note'), '历史仅note维修记录');
+    assert.equal(recordNoteText(after.data.fixedAssets.find(a => a.id === 'leg_fa_1'), 'note', 'remark'), '历史仅remark资产记录');
+    assert.equal(recordNoteText(after.data.grainDocs.find(g => g.id === 'leg_gr_1'), 'note', 'remark'), '历史仅remark粮单记录');
   } finally {
     await s.stop();
   }
