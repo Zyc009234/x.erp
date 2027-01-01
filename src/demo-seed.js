@@ -1070,23 +1070,29 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
     },
   ];
   const fixedAssets = [
-    { id: 'demo_fa_1', no: 'FA-DEMO-001', code: 'DEMO-FA-001', name: '示例-CNC检测平台', category: '生产设备', buyDate: monthStart, origValue: 36000, salvageRate: 5, lifeMonths: 60, accumDep: 3000, depMonths: [], status: '使用中', dept: '生产部', remark: '虚构固定资产示例', createdAt: monthStart },
+    { id: 'demo_fa_1', no: 'FA-DEMO-001', code: 'DEMO-FA-001', name: '示例-CNC检测平台', category: '生产设备', buyDate: monthStart, origValue: 36000, salvageRate: 5, lifeMonths: 60, accumDep: 3000, netValue: 33000, depMonths: [], status: '使用中', dept: '生产部', remark: '虚构固定资产示例', createdAt: monthStart },
   ];
 
-  // GL Accounting (Passes accounting.js validateRestore & reconciles sub-ledgers 1:1!)
+  // GL Accounting (Passes accounting.js validateRestore & matches real accounting.js recognition rules!)
   // Opening balances at monthStart carry forward all strictly pre-monthStart history:
   //   1002 Bank: 200000 + (-6200 -500 +300 +5600 +1000 -120) = 200080.00
   //   1001 Cash: 10000.00
   //   1405 Inventory: sum(activeCostLayers.qty * unit) = 20719.00 (exact 8-SKU endingValue & AVG===FIFO)
-  //   1122 AR: 3000 (demo_c2 open) + 1076 (demo_so_2) + 560 (demo_grain_2) = 4636.00
+  //   1122 AR: 3000 (demo_c2 open) + 1076 (demo_so_2 shipped unpaid) = 4076.00
+  //        (NOTE: grain sale demo_grain_2 ¥560 & repair demo_rep_2 ¥180 are cash-basis in accounting.js:415
+  //         and recognized into 6001 upon receipt — intentionally NOT pre-accrued in 1122!)
+  //   1601 Fixed Assets: 36000.00 (demo_fa_1 origValue)
+  //   1602 Accum. Depreciation: Cr 3000.00 (demo_fa_1 accumDep; net fixed assets = 33000.00)
   //   2202 AP: 2000 (demo_s2 open) + 700 (demo_po_2) + 2400 (demo_grain_1) = 5100.00
-  //   4001 Opening Equity: 235435.00 - 5100.00 = 230335.00
+  //   4001 Opening Equity: (200080 + 10000 + 20719 + 4076 + 36000) - (3000 + 5100) = 262775.00
   const glOpenBankCents = Math.round((200000 - 6200 - 500 + 300 + 5600 + 1000 - 120) * 100);
   const glOpenCashCents = 1000000;
   const glOpenInvCents = Math.round(activeCostLayers.reduce((s, cl) => s + cl.qty * cl.unit, 0) * 100);
-  const glOpenArCents = Math.round((3000 + 1076 + 560) * 100);
+  const glOpenArCents = Math.round((3000 + 1076) * 100);
+  const glOpenFaCents = Math.round(fixedAssets.reduce((s, a) => s + (Number(a.origValue) || 0), 0) * 100);
+  const glOpenDepCents = Math.round(fixedAssets.reduce((s, a) => s + (Number(a.accumDep) || 0), 0) * 100);
   const glOpenApCents = Math.round((2000 + 700 + 2400) * 100);
-  const glOpenEqCents = glOpenBankCents + glOpenCashCents + glOpenInvCents + glOpenArCents - glOpenApCents;
+  const glOpenEqCents = glOpenBankCents + glOpenCashCents + glOpenInvCents + glOpenArCents + glOpenFaCents - glOpenDepCents - glOpenApCents;
   const glBookId = 'demo_gl_book_1';
   const glPeriodId = 'demo_gl_per_1';
   const glRules = Object.fromEntries(Object.entries(GL_DEFAULT_RULES).map(([k, v]) => [k, v[0]]));
@@ -1100,6 +1106,8 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
         '1001': { debitCents: glOpenCashCents, creditCents: 0 },
         '1405': { debitCents: glOpenInvCents, creditCents: 0 },
         '1122': { debitCents: glOpenArCents, creditCents: 0 },
+        '1601': { debitCents: glOpenFaCents, creditCents: 0 },
+        '1602': { debitCents: 0, creditCents: glOpenDepCents },
         '2202': { debitCents: 0, creditCents: glOpenApCents },
         '4001': { debitCents: 0, creditCents: glOpenEqCents },
       },
@@ -1241,16 +1249,6 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       lines: [
         glLine('demo_gll_oap_p1', '2202', '应付账款', 80000, 0, '期初应付核销', { supplierId: 'demo_s2' }),
         glLine('demo_gll_oap_p2', '1123', '预付账款', 0, 80000, '期初应付核销', { supplierId: 'demo_s2' }),
-      ],
-    },
-    {
-      id: 'demo_glv_rep2', bookId: glBookId, periodId: glPeriodId, date: dRep2, originalDate: dRep2,
-      no: tagNo('JV', 13), kind: 'manual', sourceKey: '', sourceEventId: '', ruleVersion: 1,
-      exchangeRate: null, currency: 'CNY', status: 'posted', version: 1,
-      summary: '示例维修工单服务费应收确认', creatorId: adminUserId, at: stamp(dRep2),
-      lines: [
-        glLine('demo_gll_rep2_a', '1122', '应收账款', 18000, 0, `维修应收 ${rep2No}`, { customerId: 'demo_c2' }),
-        glLine('demo_gll_rep2_b', '6001', '销售收入', 0, 18000, `确认维修服务收入 ${rep2No}`),
       ],
     },
   ];

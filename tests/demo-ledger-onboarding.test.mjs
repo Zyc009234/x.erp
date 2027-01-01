@@ -268,7 +268,9 @@ test('T1: Fresh portal install creates clean formal ledger + coherent reconciled
   assert.equal(calcAcctBal('demo_acct_cash'), 12350, 'demo cash account balance must match');
   assert.equal(glEnding('1001'), 12350, 'GL 1001 ending balance must match cash account');
   assert.equal(glEnding('1405'), 20719, 'GL 1405 inventory must equal exact 8-SKU ending value 20719');
-  assert.equal(glEnding('1122'), 3616, 'GL 1122 AR must equal confirmed AR 3616 (1800 open + 1076 so2 + 560 grain2 + 180 rep2)');
+  assert.equal(glEnding('1122'), 2876, 'GL 1122 AR must equal accrual-basis AR 2876 (1800 open + 1076 so2; grain2/rep2 cash-basis on receipt)');
+  assert.equal(glEnding('1601'), 36000, 'GL 1601 fixed asset origValue must equal 36000');
+  assert.equal(glEnding('1602'), -3000, 'GL 1602 accumDep must equal -3000 (net fixed assets 33000)');
   assert.equal(glEnding('2202'), -4300, 'GL 2202 AP must equal confirmed AP -4300 (1200 open + 700 po2 + 2400 grain1)');
   assert.equal(glEnding('1221'), 2000, 'GL 1221 advance must equal demo_adv_1');
   assert.equal(glEnding('2203'), 0, 'GL 2203 preReceipt clearing must be 0');
@@ -703,8 +705,12 @@ test('Z 2027-01-01 00:17: cross-year & cross-month synthetic date matrix keeps r
     assert.equal(layerValCents, 2071900, `${todayStr}: costLayers === 20719`);
     assert.equal(prodAvgValCents, 2071900, `${todayStr}: product AVG stock value === 20719`);
     assert.equal(glBal('1405'), 2071900, `${todayStr}: GL 1405 === 20719`);
-    assert.equal(glBal('1122'), 361600, `${todayStr}: GL 1122 === 3616`);
+    assert.equal(glBal('1122'), 287600, `${todayStr}: GL 1122 === 2876 (accrual-basis AR only)`);
+    assert.equal(glBal('1601'), 3600000, `${todayStr}: GL 1601 === 36000`);
+    assert.equal(glBal('1602'), -300000, `${todayStr}: GL 1602 === -3000`);
     assert.equal(glBal('2202'), -430000, `${todayStr}: GL 2202 === -4300`);
+    assert.equal(d.fixedAssets[0].buyDate, book.startDate, `${todayStr}: demo_fa_1 buyDate keeps monthStart (audit-v216 compat)`);
+    assert.equal(d.fixedAssets[0].netValue, 33000, `${todayStr}: demo_fa_1 netValue === 33000`);
     assert.equal(glBal('1221'), 200000, `${todayStr}: GL 1221 === 2000`);
     assert.equal(glBal('2203'), 0, `${todayStr}: GL 2203 === 0`);
     assert.equal(glBal('1123'), 0, `${todayStr}: GL 1123 === 0`);
