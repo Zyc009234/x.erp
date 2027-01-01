@@ -86,7 +86,7 @@ async function startServer(t) {
       idempotencyKey: idem(),
     }, token);
     const periods = [];
-    const ranges = periodRanges || [['2026-10-01', '2026-12-31']];
+    const ranges = periodRanges || [['2026-10-01', todayStr().slice(0, 4) > '2026' ? `${todayStr().slice(0, 4)}-12-31` : '2026-12-31']];
     for (const [start, end] of ranges) {
       periods.push(await ok('POST', `/api/accounting/books/${book.id}/periods`, { start, end, idempotencyKey: idem() }, token));
     }
@@ -1327,7 +1327,7 @@ test('23. HTTP/SQLite E2E: legacy ambiguous opening balance + POST /api/repairs 
   assert.deepEqual(due.buckets, { CNY: 150 });
   assert.equal(due.ambiguous.length, 1);
   assert.equal(due.ambiguous[0].amount, 300);
-  const st = ctx.statementData(freshCust.name, '2026-01-01', '2026-12-31', 'sale', 'order', 'all');
+  const st = ctx.statementData(freshCust.name, '2026-01-01', todayStr() > '2026-12-31' ? todayStr() : '2026-12-31', 'sale', 'order', 'all');
   assert.equal(st.acc.length, 2);
   assert.equal(st.acc.find(a => a.currency === 'CNY').close, 150);
   assert.equal(st.acc.find(a => a.currencyUnknown === true).close, 300);

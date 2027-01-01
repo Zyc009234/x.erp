@@ -328,13 +328,13 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
   ];
 
   const customers = [
-    { id: 'demo_c1', name: '示例-星河机电有限公司', contact: '林某（示例）', phone: '13800001001', email: 'demo-c1@example.invalid', level: 'VIP', address: '示例市高新区科技一路10号', taxId: '91000000DEMO0001X1', bank: '示例银行示范支行', bankNo: '6222000000000001', remark: '虚构演示客户', createdAt: dInitOld },
-    { id: 'demo_c2', name: '示例-青蓝智能装备厂', contact: '周某（示例）', phone: '13800001002', email: 'demo-c2@example.invalid', level: 'A级', address: '示例市经开区工业大道28号', taxId: '91000000DEMO0002X2', remark: '虚构演示客户', createdAt: dInit },
+    { id: 'demo_c1', name: '示例-星河机电有限公司', contact: '林某（示例）', phone: '13800001001', email: 'demo-c1@example.invalid', level: 'VIP', address: '示例市高新区科技一路10号', regAddress: '示例市高新区科技一路10号', taxId: '91000000DEMO0001X1', bank: '示例银行示范支行', bankName: '示例银行示范支行', bankNo: '6222000000000001', bankAccount: '6222000000000001', remark: '虚构演示客户（含完整合同变量资料）', createdAt: dInitOld },
+    { id: 'demo_c2', name: '示例-青蓝智能装备厂', contact: '周某（示例）', phone: '13800001002', email: 'demo-c2@example.invalid', level: 'A级', address: '示例市经开区工业大道28号', regAddress: '示例市经开区工业大道28号', taxId: '91000000DEMO0002X2', bankName: '示例招商银行示范支行', bankAccount: '6225000000000002', openingBalance: 3000, openingCurrency: 'CNY', remark: '虚构演示客户（含期初应收及部分核销示例）', createdAt: dInit },
     { id: 'demo_c3', name: '示例-远景工程建设公司', contact: '郑某（示例）', phone: '13800001003', email: 'demo-c3@example.invalid', level: 'B级', address: '示例市新城路66号', taxId: '91000000DEMO0003X3', remark: '虚构演示客户（关联项目与工程）', createdAt: dInit },
   ];
   const suppliers = [
-    { id: 'demo_s1', name: '示例-华光精密制造有限公司', category: '示例-精密零件', contact: '陈某（示例）', phone: '13800002001', email: 'demo-s1@example.invalid', address: '示例市制造园88号', taxId: '91000000DEMOS001S1', bank: '示例工商银行示范支行', bankNo: '6222000000001001', remark: '虚构演示供应商', createdAt: dInitOld },
-    { id: 'demo_s2', name: '示例-恒达化工原料供应', category: '示例-工业耗材', contact: '吴某（示例）', phone: '13800002002', email: 'demo-s2@example.invalid', address: '示例市化工园12号', taxId: '91000000DEMOS002S2', remark: '虚构演示供应商', createdAt: dInit },
+    { id: 'demo_s1', name: '示例-华光精密制造有限公司', category: '示例-精密零件', contact: '陈某（示例）', phone: '13800002001', email: 'demo-s1@example.invalid', address: '示例市制造园88号', regAddress: '示例市制造园88号', taxId: '91000000DEMOS001S1', bank: '示例工商银行示范支行', bankName: '示例工商银行示范支行', bankNo: '6222000000001001', bankAccount: '6222000000001001', remark: '虚构演示供应商（含完整合同变量资料）', createdAt: dInitOld },
+    { id: 'demo_s2', name: '示例-恒达化工原料供应', category: '示例-工业耗材', contact: '吴某（示例）', phone: '13800002002', email: 'demo-s2@example.invalid', address: '示例市化工园12号', regAddress: '示例市化工园12号', taxId: '91000000DEMOS002S2', bankName: '示例建设银行示范支行', bankAccount: '6217000000001002', openingBalance: 2000, openingCurrency: 'CNY', remark: '虚构演示供应商（含期初应付及部分核销示例）', createdAt: dInit },
     { id: 'demo_s3', name: '示例-丰年农业合作社', category: '示例-农产品', contact: '王某（示例）', phone: '13800002003', email: 'demo-s3@example.invalid', address: '示例县示范村1号', remark: '虚构演示粮食/农资供应商', createdAt: dInit },
   ];
   const priceRules = [
@@ -415,13 +415,16 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
   pushStock({ id: 'demo_sl_init3', date: dInit, productId: 'demo_p3', wh: 'w1', kind: '期初入库', qty: 10, unitCost: 90, ref: sdInitNo, note: '初始润滑脂' });
   pushStock({ id: 'demo_sl_init4', date: dInit, productId: 'demo_p4', wh: 'w1', kind: '期初入库', qty: 80, unitCost: 12, ref: sdInitNo, note: '初始包装盒' });
   pushStock({ id: 'demo_sl_init5', date: dInit, productId: 'demo_p5', wh: 'w1', kind: '期初入库', qty: 4, unitCost: 932, ref: sdInitNo, note: '初始成品' });
-  pushStock({ id: 'demo_sl_init6', date: dInit, productId: 'demo_p6', wh: 'w1', kind: '期初入库', qty: 15, unitCost: 150, ref: sdInitNo, note: 'GSP批次示例' });
+  pushStock({ id: 'demo_sl_init6a', date: dInit, productId: 'demo_p6', wh: 'w1', kind: '期初入库', qty: 10, unitCost: 145, ref: sdInitNo, note: 'GSP批次A示例（145元/支）' });
+  pushStock({ id: 'demo_sl_init6b', date: dAgo(50), productId: 'demo_p6', wh: 'w1', kind: '期初入库', qty: 5, unitCost: 160, ref: sdInitNo, note: 'GSP批次B示例（160元/支）' });
   pushStock({ id: 'demo_sl_init7', date: dInit, productId: 'demo_p8', wh: 'w1', kind: '期初入库', qty: 25, unitCost: 45, ref: sdInitNo, note: '农资示例' });
 
   // Purchase Orders
   const po1No = tagNo('PO', 1);
   const po2No = tagNo('PO', 2);
   const po3No = tagNo('PO', 3);
+  const po4No = tagNo('PO', 4);
+  const dPo4 = dAgo(3);
   const pr1No = tagNo('PR', 1);
   const pr2No = tagNo('PR', 2);
   const pret1No = tagNo('CT', 1);
@@ -450,6 +453,14 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
         { lineId: 'demo_po3_l1', productId: 'demo_p1', qty: 20, price: 60, cost: 60, fulfilledQty: 0 },
       ],
       remark: '虚构演示采购单（待审批可操作体验）', createdAt: dPo3,
+    },
+    {
+      id: 'demo_po_4', no: po4No, supplierId: 'demo_s2', date: dPo4, wh: 'w1', storeId: 'w1',
+      status: '已审核', paid: 0, handler: '示例-李主管', creator: adminName,
+      items: [
+        { lineId: 'demo_po4_l1', productId: 'demo_p3', qty: 20, price: 90, cost: 90, fulfilledQty: 0 },
+      ],
+      remark: '虚构演示采购单（已发在途12桶、未发8桶，供低库存预警与签收台账体验）', createdAt: dPo4,
     },
   ];
   const purchaseRequests = [
@@ -740,8 +751,9 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
     },
   ];
   const batches = [
-    { id: 'demo_bat_1', productId: 'demo_p1', wh: 'w1', batchNo: 'DEMO-BAT-202501', mfgDate: dInitOld, expDate: dFwd(700), qty: 30, remark: '超1年库龄示例批次', createdAt: dInitOld },
-    { id: 'demo_bat_2', productId: 'demo_p6', wh: 'w1', batchNo: 'DEMO-GSP-202601', mfgDate: dInit, expDate: dFwd(300), qty: 13, remark: '医疗器械 GSP 效期示例', createdAt: dInit },
+    { id: 'demo_bat_1', productId: 'demo_p1', wh: 'w1', no: 'DEMO-BAT-202501', batchNo: 'DEMO-BAT-202501', prodDate: dInitOld, mfgDate: dInitOld, origInDate: dInitOld, expDate: dFwd(700), qty: 30, unitCost: 60, costKnown: true, sourceDocNo: sdInitNo, remark: '超1年库龄示例批次', createdAt: dInitOld },
+    { id: 'demo_bat_2a', productId: 'demo_p6', wh: 'w1', no: 'DEMO-GSP-202601A', batchNo: 'DEMO-GSP-202601A', prodDate: dInit, mfgDate: dInit, origInDate: dInit, expDate: dFwd(300), qty: 8, unitCost: 145, costKnown: true, sourceDocNo: sdInitNo, remark: '同编码多批次成本示例A（原10支，FIFO出库2支余8支）', createdAt: dInit },
+    { id: 'demo_bat_2b', productId: 'demo_p6', wh: 'w1', no: 'DEMO-GSP-202601B', batchNo: 'DEMO-GSP-202601B', prodDate: dAgo(50), mfgDate: dAgo(50), origInDate: dAgo(50), expDate: dFwd(340), qty: 5, unitCost: 160, costKnown: true, sourceDocNo: sdInitNo, remark: '同编码多批次成本示例B（5支，进价160元/支）', createdAt: dAgo(50) },
   ];
   const serials = [
     { id: 'demo_ser_1', productId: 'demo_p2', wh: 'w1', sn: 'DEMO-SN-S200-001', status: '在库', ref: sdInitNo, createdAt: dInit },
@@ -792,6 +804,83 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       creator: adminName, createdAt: stamp(td),
     },
   ];
+  // Inbound Parcel Receipt & Supplier Shipments (demo ONLY, manual tracking, zero external calls)
+  const parcelStations = [
+    { id: 'demo_pst_1', name: '示例-园区中转站', address: '示例市物流园1号门', kind: '中转点', sortOrder: 10, enabled: true, remark: '虚构演示中转站点', createdAt: stamp(dInit) },
+    { id: 'demo_pst_2', name: '示例-主仓收货区', address: '示例市高新区科技一路10号主仓', kind: '终点', sortOrder: 20, enabled: true, remark: '虚构演示终点站点', createdAt: stamp(dInit) },
+  ];
+  const parcelRoutes = [
+    { id: 'demo_prt_1', name: '示例-中转至主仓双站路线', stationIds: ['demo_pst_1', 'demo_pst_2'], enabled: true, remark: '虚构演示二站路线模板', createdAt: stamp(dInit) },
+  ];
+  const ss1No = tagNo('FH', 1);
+  const supplierShipments = [
+    {
+      id: 'demo_ss_1', no: ss1No, purchaseOrderId: 'demo_po_4', purchaseOrderNo: po4No,
+      supplierId: 'demo_s2', supplierName: '示例-恒达化工原料供应', shipDate: dAgo(2),
+      isReship: false, status: '正常',
+      items: [
+        {
+          poLineIndex: 0, productId: 'demo_p3', sku: 'DEMO-H0001', name: '示例-工业润滑脂 5kg', unit: '桶',
+          orderedQty: 20, shippedQty: 12, confirmedShortQty: 0, confirmedCloseShortQty: 0,
+          discrepancyNotes: [], note: '首批发货12桶，尚有8桶未发',
+        },
+      ],
+      packages: [
+        {
+          pkgId: 'demo_ss1_pkg1', trackingNo: 'DEMO-TRK-0001', waybillNo: '', plateNo: '', driverContact: '',
+          carrier: '示例-顺通快运', carrierCode: '', transportModeId: '', transportModeName: '',
+          pieces: 2, routeId: 'demo_prt_1', remark: '虚构演示在途包裹',
+        },
+      ],
+      parcelIds: ['demo_ip_1'],
+      priorStockDocIds: [],
+      priorLineReceived: {},
+      priorLineReceivedSynced: true,
+      remark: '虚构供应商发货示例（不自动修改库存与财务）',
+      createdAt: stamp(dAgo(2)), createdBy: adminName, updatedAt: stamp(dAgo(1)),
+      logs: [{ id: 'demo_ss1_log1', action: 'create', operator: adminName, at: stamp(dAgo(2)), note: `登记供应商发货 ${ss1No}（采购单 ${po4No}，12桶在途，2件包裹；纯手动演示，无外部接口调用）` }],
+    },
+  ];
+  const inboundParcels = [
+    {
+      id: 'demo_ip_1', trackingNo: 'DEMO-TRK-0001', waybillNo: '', plateNo: '', driverContact: '',
+      needsTrackingReview: false, purchaseSourceId: '', purchaseSourceName: '',
+      transportModeId: '', transportModeName: '', carrier: '示例-顺通快运', carrierCode: '',
+      supplierId: 'demo_s2', supplierName: '示例-恒达化工原料供应', supplierContact: '吴某（示例）',
+      orderNo: po4No, purchaseOrderId: 'demo_po_4', purchaseOrderNo: po4No,
+      linkedItems: [{ productId: 'demo_p3', sku: 'DEMO-H0001', name: '示例-工业润滑脂 5kg', unit: '桶', expectedQty: 12, poLineIndex: 0 }],
+      destAddress: '示例市高新区科技一路10号主仓',
+      itemSummary: '示例-工业润滑脂 5kg×12桶',
+      totalPieces: 2, routeId: 'demo_prt_1', routeName: '示例-中转至主仓双站路线',
+      routeSteps: [
+        {
+          stepIndex: 0, stationId: 'demo_pst_1', stationName: '示例-园区中转站', stationAddress: '示例市物流园1号门', stationKind: '中转点',
+          status: 'confirmed', receiver: '示例-中转签收员', receivedAt: stamp(dAgo(1)), pieces: 2,
+          note: '中转站已核实2件完好', exceptionReason: '', confirmedBy: adminName, entryMode: 'proxy', confirmChannel: 'manual', proxyNote: '演示代录',
+        },
+        {
+          stepIndex: 1, stationId: 'demo_pst_2', stationName: '示例-主仓收货区', stationAddress: '示例市高新区科技一路10号主仓', stationKind: '终点',
+          status: 'pending', receiver: '', receivedAt: '', pieces: 0,
+          note: '', exceptionReason: '', confirmedBy: '', entryMode: '', confirmChannel: '', proxyNote: '',
+        },
+      ],
+      currentStepIndex: 1, status: '在途',
+      trackingDisabled: true, carrierTrackingStatus: '未配置',
+      carrierTrackingNote: '示例账套仅演示站内人工逐站签收，不发起外部轨迹查询',
+      carrierTrackingProvider: '', carrierTrackingUpdatedAt: '', carrierTraces: [], trackingHistory: [],
+      carrierFailCount: 0, lastCarrierQueryAt: '', consolidationId: '',
+      supplierShipmentId: 'demo_ss_1', finalVerified: false, importSource: 'manual',
+      remark: '虚构演示在途包裹（第1站已确认，第2站待确认）',
+      createdDate: dAgo(2), createdAt: stamp(dAgo(2)), createdBy: adminName,
+      logs: [
+        { id: 'demo_ip1_log1', action: 'create', operator: adminName, at: stamp(dAgo(2)), note: `登记包裹 DEMO-TRK-0001（关联采购单 ${po4No}）` },
+        { id: 'demo_ip1_log2', action: 'confirm', operator: adminName, at: stamp(dAgo(1)), note: '示例-园区中转站已确认实收2件' },
+      ],
+    },
+  ];
+  const parcelConsolidations = [];
+
+  // Deliveries
   const deliveries = [
     {
       id: 'demo_deliv_1', no: tagNo('SH', 1), date: dSo2, mode: '门店派送', driver: '示例-配送司机', phone: '13800001099',
@@ -833,6 +922,8 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
     { id: 'demo_fin_exp1', date: dExp1, type: 'expense', category: '差旅', amount: 650, method: '现金', account: 'demo_acct_cash', ref: tagNo('BX', 1), note: '已报销差旅费示例' },
     { id: 'demo_fin_adv1', date: dAdv1, type: 'expense', category: '备用金发放', nonExpense: true, amount: 2000, method: '银行转账', account: 'demo_acct_bank', ref: adv1No, note: '备用金发放 · 示例-张经理：示例员工备用金', operator: adminName },
     { id: 'demo_fin_rep1', date: dRep1, type: 'income', category: '维修收款', amount: 380, method: '银行转账', account: 'demo_acct_bank', ref: rep1No, currency: 'CNY', storeId: 'w1', note: '示例维修工单收款' },
+    { id: 'demo_fin_open_ar1', date: dGl4, type: 'income', category: '期初应收核销', amount: 1200, method: '银行转账', account: 'demo_acct_bank', ref: '', currency: 'CNY', storeId: 'w1', note: '示例-青蓝智能装备厂期初应收部分核销（原3000元，核销1200元，余1800元）' },
+    { id: 'demo_fin_open_ap1', date: dGl4, type: 'expense', category: '期初应付核销', amount: 800, method: '银行转账', account: 'demo_acct_bank', ref: '', currency: 'CNY', storeId: 'w1', note: '示例-恒达化工原料供应期初应付部分核销（原2000元，核销800元，余1200元）' },
   ];
   const acctTransfers = [
     { id: 'demo_xfer_1', date: dGl4, from: 'demo_acct_bank', to: 'demo_acct_cash', amount: 3000, note: '示例-对公银行取现补充备用现金', operator: adminName },
@@ -846,6 +937,22 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       appliedOrderId: 'demo_so_1', appliedOrderNo: so1No,
       appliedOrders: [{ orderId: 'demo_so_1', no: so1No, amount: 5600, date: dSo1 }],
       creator: adminName, createdAt: stamp(dSo1),
+    },
+    {
+      id: 'demo_pp_open_ar1', partyType: 'customer', partyId: 'demo_c2', partyName: '示例-青蓝智能装备厂',
+      amount: 1200, currency: 'CNY', date: dGl4, account: 'demo_acct_bank', method: '银行转账',
+      note: '示例-青蓝智能装备厂期初应收部分核销（原期初3000元，余1800元）', financeId: 'demo_fin_open_ar1', storeId: 'w1',
+      appliedOrders: [{ id: 'demo_oa_ar1', targetType: 'opening', no: '期初应收余额', amount: 1200, date: dGl4, operator: adminName, at: stamp(dGl4) }],
+      allocEvents: [{ id: 'demo_oae_ar1', action: 'apply', allocId: 'demo_oa_ar1', targetType: 'opening', no: '期初应收余额', amount: 1200, date: dGl4, operator: adminName, at: stamp(dGl4) }],
+      creator: adminName, createdAt: stamp(dGl4),
+    },
+    {
+      id: 'demo_pp_open_ap1', partyType: 'supplier', partyId: 'demo_s2', partyName: '示例-恒达化工原料供应',
+      amount: 800, currency: 'CNY', date: dGl4, account: 'demo_acct_bank', method: '银行转账',
+      note: '示例-恒达化工原料供应期初应付部分核销（原期初2000元，余1200元）', financeId: 'demo_fin_open_ap1', storeId: 'w1',
+      appliedOrders: [{ id: 'demo_oa_ap1', targetType: 'opening', no: '期初应付余额', amount: 800, date: dGl4, operator: adminName, at: stamp(dGl4) }],
+      allocEvents: [{ id: 'demo_oae_ap1', action: 'apply', allocId: 'demo_oa_ap1', targetType: 'opening', no: '期初应付余额', amount: 800, date: dGl4, operator: adminName, at: stamp(dGl4) }],
+      creator: adminName, createdAt: stamp(dGl4),
     },
   ];
   // Reconciled zero-delta landed cost confirmation (estimated == actual; keeps demo_po_1 & GL untouched)
@@ -942,11 +1049,13 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       id: 'demo_glv_1', bookId: glBookId, periodId: glPeriodId, date: dGl1, originalDate: dGl1,
       no: tagNo('JV', 1), kind: 'manual', sourceKey: '', sourceEventId: '', ruleVersion: 1,
       exchangeRate: null, currency: 'CNY', status: 'posted', version: 1,
-      summary: '示例期初货币资金与存货建账', creatorId: adminUserId, at: stamp(dGl1),
+      summary: '示例期初货币资金与往来建账', creatorId: adminUserId, at: stamp(dGl1),
       lines: [
         glLine('demo_gll_1a', '1002', '银行存款', 20000000, 0, '示例对公银行期初'),
         glLine('demo_gll_1b', '1001', '库存现金', 1000000, 0, '示例备用现金期初'),
-        glLine('demo_gll_1c', '4001', '期初权益', 0, 21000000, '示例期初权益'),
+        glLine('demo_gll_1d', '1122', '应收账款', 300000, 0, '示例青蓝智能期初应收'),
+        glLine('demo_gll_1e', '2202', '应付账款', 0, 200000, '示例恒达化工期初应付'),
+        glLine('demo_gll_1c', '4001', '期初权益', 0, 21100000, '示例期初权益'),
       ],
     },
     {
@@ -1027,13 +1136,25 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
         glLine('demo_gll_8b', '6001', '销售收入', 0, 38000, `确认维修收入 ${rep1No}`),
       ],
     },
+    {
+      id: 'demo_glv_9', bookId: glBookId, periodId: glPeriodId, date: dGl4, originalDate: dGl4,
+      no: tagNo('JV', 9), kind: 'manual', sourceKey: '', sourceEventId: '', ruleVersion: 1,
+      exchangeRate: null, currency: 'CNY', status: 'posted', version: 1,
+      summary: '示例期初应收应付部分核销（与银行流水对平）', creatorId: adminUserId, at: stamp(dGl4),
+      lines: [
+        glLine('demo_gll_9a', '1002', '银行存款', 120000, 0, '青蓝智能期初应收核销收款'),
+        glLine('demo_gll_9b', '1122', '应收账款', 0, 120000, '核销青蓝智能期初应收1200元'),
+        glLine('demo_gll_9c', '2202', '应付账款', 80000, 0, '核销恒达化工期初应付800元'),
+        glLine('demo_gll_9d', '1002', '银行存款', 0, 80000, '恒达化工期初应付核销付款'),
+      ],
+    },
   ];
 
   // Contracts & Templates
   const contractTpls = [
     {
       id: 'demo_ctpl_1', name: '示例-标准销售合同模板', kind: '销售合同', bodyFormat: 'text',
-      body: '甲方（需方）：{{buyerName}}\n乙方（供方）：{{sellerName}}\n合同编号：{{contractNo}}  签订日期：{{contractDate}}\n交货时间：{{deliveryTerm}}\n\n一、商品明细\n{{itemsTable}}\n\n二、合同金额\n含税合计：{{amountFormatted}}（大写：{{amountUpper}}）\n\n注：本合同为系统自带虚构演示模板。',
+      body: '甲方（需方）：{{buyerName}}\n税号：{{buyerTaxId}}  开户行：{{buyerBankName}}  账号：{{buyerBankAccount}}\n乙方（供方）：{{sellerName}}\n税号：{{sellerTaxId}}\n合同编号：{{contractNo}}  签订日期：{{contractDate}}\n交货时间：{{deliveryTerm}}\n\n一、商品明细\n{{itemsTable}}\n\n二、合同金额\n含税合计：{{amountFormatted}}（大写：{{amountUpper}}）\n\n注：本合同为系统自带虚构演示模板，含通用合同变量示例。',
       layout: { paper: 'A4', title: '销售合同（示例）', signBlock: { enabled: true, title: '双方签章信息' } },
       createdAt: dInit,
     },
@@ -1262,7 +1383,26 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
   // Strict zero-external-side-effect settings
   const settings = {
     company: DEMO_COMPANY_DISPLAY,
+    taxId: '91000000DEMOSELF00',
+    regAddress: '示例市示范大道1号',
+    bankName: '示例银行总行演示支行',
+    bankAccount: '6222000099990000',
     modules: [...ALL_MODULE_KEYS],
+    inboundParcelConfig: {
+      enabled: true,
+      supplierShipmentEnabled: true,
+      stagnantAlertEnabled: true,
+      stagnantHours: 48,
+      trackingQuery: {
+        provider: 'manual',
+        autoQueryEnabled: false,
+        domesticPlanEnabled: true,
+        internationalPlanEnabled: false,
+        minIntervalMinutes: 60,
+        dailyQuota: 200,
+        maxFailRetries: 3,
+      },
+    },
     scrapMaterialConfig: {
       enabled: true,
       categories: ['金属废料', '机电旧件', '包材耗材废品', '报废设备'],
@@ -1336,6 +1476,11 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       salesReturns,
       shipments,
       shipBills,
+      parcelStations,
+      parcelRoutes,
+      inboundParcels,
+      parcelConsolidations,
+      supplierShipments,
       deliveries,
       finance,
       acctTransfers,

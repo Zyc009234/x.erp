@@ -160,6 +160,8 @@ test('T1: Fresh portal install creates clean formal ledger + coherent reconciled
   assert.equal(formalData.data.sales.length, 0);
   assert.equal(formalData.data.purchases.length, 0);
   assert.equal(formalData.data.finance.length, 0);
+  assert.equal(!!formalData.settings.inboundParcelConfig?.enabled, false, 'formal ledger must keep inboundParcelConfig default OFF');
+  assert.equal(!!formalData.settings.inboundParcelConfig?.supplierShipmentEnabled, false, 'formal ledger must keep supplierShipmentEnabled default OFF');
 
   // Switch to demo ledger using same session
   const sw = await ok(p.base, login.token, 'POST', '/api/portal/switch', { company: 'demo' });
@@ -259,10 +261,36 @@ test('T1: Fresh portal install creates clean formal ledger + coherent reconciled
     }
     return Number(dr - cr) / 100;
   };
-  assert.equal(calcAcctBal('demo_acct_bank'), 147760, 'demo bank account balance must match');
-  assert.equal(glEnding('1002'), 147760, 'GL 1002 ending balance must match bank account');
+  assert.equal(calcAcctBal('demo_acct_bank'), 148160, 'demo bank account balance must match (147760 + 1200 opening AR - 800 opening AP)');
+  assert.equal(glEnding('1002'), 148160, 'GL 1002 ending balance must match bank account');
   assert.equal(calcAcctBal('demo_acct_cash'), 12350, 'demo cash account balance must match');
   assert.equal(glEnding('1001'), 12350, 'GL 1001 ending balance must match cash account');
+  // Opening AR / AP partial write-off verification
+  const c2 = dd.customers.find(x => x.id === 'demo_c2');
+  const s2 = dd.suppliers.find(x => x.id === 'demo_s2');
+  assert.equal(c2.openingBalance, 3000);
+  assert.equal(c2.openingCurrency, 'CNY');
+  assert.equal(s2.openingBalance, 2000);
+  assert.equal(s2.openingCurrency, 'CNY');
+  const ppAr = dd.partyPayments.find(x => x.id === 'demo_pp_open_ar1');
+  const ppAp = dd.partyPayments.find(x => x.id === 'demo_pp_open_ap1');
+  assert.equal(ppAr?.appliedOrders?.[0]?.targetType, 'opening');
+  assert.equal(ppAr?.appliedOrders?.[0]?.amount, 1200);
+  assert.equal(ppAp?.appliedOrders?.[0]?.targetType, 'opening');
+  assert.equal(ppAp?.appliedOrders?.[0]?.amount, 800);
+  // Multi-batch distinct-cost demo_p6 verification
+  const p6Batches = dd.batches.filter(b => b.productId === 'demo_p6');
+  assert.equal(p6Batches.length, 2, 'demo_p6 must have 2 distinct-cost batches');
+  assert.equal(p6Batches.reduce((a, b) => a + b.qty, 0), 13, 'demo_p6 remaining batch qty must equal stock 13');
+  // Supply pipeline demo (demo_po_4 -> demo_ss_1 -> demo_ip_1)
+  assert.equal(demoData.settings.inboundParcelConfig?.enabled, true);
+  assert.equal(demoData.settings.inboundParcelConfig?.supplierShipmentEnabled, true);
+  const pipe = await ok(p.base, login.token, 'GET', '/api/inventory/supply-pipeline?productId=demo_p3');
+  const sp3 = pipe.byProductId.demo_p3;
+  assert.equal(sp3.stock, 6);
+  assert.equal(sp3.inTransitQty, 12);
+  assert.equal(sp3.orderedUnshippedQty, 8);
+  assert.equal(sp3.cumulativePendingQty, 20);
   const adv1 = dd.advances.find(x => x.id === 'demo_adv_1');
   const finAdv1 = dd.finance.find(x => x.id === adv1.payFinanceId);
   assert.ok(finAdv1 && finAdv1.amount === 2000 && finAdv1.nonExpense === true && finAdv1.category === '备用金发放', 'advance MUST have matching nonExpense finance row');

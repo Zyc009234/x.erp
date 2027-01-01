@@ -32214,6 +32214,15 @@ route('POST', '/api/demo/clear', async ctx => {
     setMeta('usedDocNos', {});
     setMeta('usedProductSkus', []);
     setMeta('productSkuSeq', {});
+    const clearedSettings = { ...(getMeta('settings', {}) || {}) };
+    if (clearedSettings.inboundParcelConfig) {
+      clearedSettings.inboundParcelConfig = {
+        ...clearedSettings.inboundParcelConfig,
+        enabled: false,
+        supplierShipmentEnabled: false,
+      };
+      setMeta('settings', clearedSettings);
+    }
     setMeta('demoLedger', {
       isDemo: true,
       state: 'cleared',

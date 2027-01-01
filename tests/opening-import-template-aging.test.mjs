@@ -49,10 +49,7 @@ async function startServer(t) {
   return { req, adminToken, dataDir };
 }
 
-const todayStr = () => {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
+const todayStr = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 
 function loadImportHelpers({ db = { settings: {} }, prefs = {} } = {}) {
   const html = fs.readFileSync(INDEX_HTML, 'utf8');
