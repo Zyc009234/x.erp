@@ -427,3 +427,52 @@ for(const basis of ['kg','cbm','pcs','amount'])test('Consolidation split and mul
   assert.equal(rows.reduce((n,r)=>n+r.receiptFreight.shareOriginalCents,0),101);
   assert.equal(rows.find(r=>r.purchaseId===other.id).receiptFreight.shareOriginalCents,{kg:34,cbm:67,pcs:50,amount:34}[basis]);
 });
+
+test('withdrawn parcel archive preserves history, checks role and rechecks business links',async t=>{
+  const {h,post,po,date,data,receive}=await setup(t,false,0);
+  await h.ok('PUT','/api/inbound-parcels/config',{enabled:true,supplierShipmentEnabled:true});
+  const station=await post('inbound-parcels/stations',{name:'A'});
+  const ship=trackingNo=>post('supplier-shipments',{purchaseOrderId:po.id,shipDate:date,
+    items:[{poLineIndex:0,shippedQty:4}],packages:[{trackingNo,pieces:2}]});
+  const withdraw=s=>post('supplier-shipments/'+s.id+'/withdraw',{reason:'重复'});
+  const s=await ship('TRACK01'), id=s.parcelIds[0], url='/api/inbound-parcels/'+id+'/archive';
+  const body={action:'archive',confirmed:true};
+  assert.equal((await h.admin('POST',url,body)).status,409);
+  await withdraw(s);
+  assert.equal((await h.admin('POST',url,{action:'archive'})).status,409);
+  const role=await post('roles',{name:'跟单',perms:['purchase','inv.view']});
+  const user={username:'parceluser',password:'SynthUser!2026'};
+  await post('users',{...user,name:'跟单员',roleId:role.id});
+  const login=async()=>(await h.ok('POST','/api/login',user,null)).token;
+  assert.equal((await h.admin('POST',url,body,await login())).status,403);
+  await h.ok('PUT','/api/roles/'+role.id,{name:'跟单',perms:['purchase','inv.view','parcel.archive']});
+  await h.ok('POST',url,body,await login());
+  assert.equal((await h.admin('POST',url,body)).status,409);
+  assert.ok(!(await data()).inboundParcels.some(p=>p.id===id));
+  const archived=(await h.ok('GET','/api/inbound-parcels?archived=1')).items.find(p=>p.id===id);
+  assert.equal(archived.logs.at(-1).action,'archive');
+  await h.ok('POST',url,{action:'restore',confirmed:true});
+  const restored=(await data()).inboundParcels.find(p=>p.id===id);
+  assert.equal(restored.status,'已撤回');
+  assert.equal(restored.logs.at(-1).action,'restore');
+  const signed=await ship('TRACK02'), path='inbound-parcels/'+signed.parcelIds[0];
+  await post(path+'/confirm',{stationId:station.id,receiver:'测试'});
+  await post(path+'/undo-step',{reason:'误签'});
+  await withdraw(signed);
+  assert.equal((await h.admin('POST','/api/'+path+'/archive',body)).status,409);
+  await receive(2);
+  assert.equal((await h.admin('POST',url,body)).status,409);
+});
+
+test('a purchase payment blocks archival of a withdrawn waybill',async t=>{
+  const {h,post,po,date}=await setup(t,false,0);
+  await h.ok('PUT','/api/inbound-parcels/config',{enabled:true,supplierShipmentEnabled:true});
+  await post('inbound-parcels/stations',{name:'A'});
+  const s=await post('supplier-shipments',{purchaseOrderId:po.id,shipDate:date,
+    items:[{poLineIndex:0,shippedQty:2}],packages:[{trackingNo:'PAID01',pieces:1}]});
+  await post('supplier-shipments/'+s.id+'/withdraw',{reason:'重复'});
+  await post('orders/purchase/'+po.id+'/pay',{date,amount:10});
+  const r=await h.admin('POST','/api/inbound-parcels/'+s.parcelIds[0]+'/archive',{action:'archive',confirmed:true});
+  assert.equal(r.status,409);
+  assert.match(r.data.error,/付款/);
+});

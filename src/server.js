@@ -375,6 +375,7 @@ const DEMO = process.env.XERP_DEMO === '1';  // 在线演示，见 HTTP 服务�
 const DEFAULT_MODULES = DEMO ? Object.keys(MODULES) : ['inventory', 'products'];
 // [权限键, 名称, 所属模块]
 const PERMS = [
+  ['parcel.archive', '归档与恢复已撤回运单', 'inventory'],
   ['inv.view', '查看库存、出入库单与流水', 'inventory'], ['inv.in', '开入库单', 'inventory'], ['inv.out', '开出库单', 'inventory'],
   ['inv.check', '盘点录入（新建盘点单、录实盘数）', 'inventory'], ['inv.checkpost', '盘点审核（确认盘盈盘亏、调整库存）', 'inventory'], ['inv.void', '作废出入库单（冲回库存）', 'inventory'],
   ['inv.approve', '审核出入库单（开启审核后，审核通过才改库存）', 'inventory'],
@@ -419,7 +420,7 @@ const DEFAULT_ROLES = [
   ['r_acct', '成本会计', '查看全部单据与金额，导出对账', ['inv.view', 'inv.cost', 'inv.price', 'inv.export', 'inv.print', 'inv.others', 'prod.view', 'finance', 'reports', 'ship.view', 'ship.bill']],
   ['r_read', '只读查询', '只能查看和打印，不能改动库存', ['inv.view', 'inv.print', 'inv.export', 'inv.others', 'prod.view']],
   ['r_sales', '销售业务员', '只看自己负责的客户、开销售单与个人业绩报表', ['dashboard', 'sales', 'parties', 'prod.view', 'reports', 'expense']],
-  ['r_staff', '业务员', '旧版「业务员」：全部业务功能（不含用户与数据管理）', PERM_KEYS.filter(k => !k.startsWith('ea.') && k !== 'repair.intake' && k !== 'ec.product_sync')]
+  ['r_staff', '业务员', '旧版「业务员」：全部业务功能（不含用户与数据管理）', PERM_KEYS.filter(k => k !== 'parcel.archive' && !k.startsWith('ea.') && k !== 'repair.intake' && k !== 'ec.product_sync')]
 ];
 db.exec('CREATE TABLE IF NOT EXISTS roles (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, descr TEXT, perms TEXT NOT NULL, builtin INTEGER NOT NULL DEFAULT 0, sort INTEGER NOT NULL DEFAULT 0, created_at TEXT)');
 try { db.exec('ALTER TABLE users ADD COLUMN role_id TEXT'); } catch (e) {}
@@ -11455,6 +11456,7 @@ function visibleData(ctx) {
     data.supplierShipments = data.supplierShipments.map(s => inboundParcels.projectShipmentForClient(s, visPoById.get(s.purchaseOrderId)));
     data.poShipmentMetrics = inboundParcels.buildPoShipmentMetricsMap(data.purchases);
   }
+  if(data.inboundParcels)data.inboundParcels=data.inboundParcels.filter(p=>!p.archivedAt);
   data.parcelFees=visibleLegs(data,ctx);
   const pendingLegs=new Set(data.parcelFees.filter(r=>!r.posted&&r.payee!=='included').flatMap(r=>r.poIds||[r.poId]));
   for(const o of data.purchases)if(pendingLegs.has(o.id))o.receiptFreightState='pending';
@@ -33142,7 +33144,7 @@ const specialMaterials = require('./special-materials').createSpecialMaterials({
   userWhScope: ctx => userWhReadScope(ctx) || userWhScope(ctx),
   assertWhAllowed, seesCost, computeMaterialSummary, prepareMaterialData,
 });
-const inboundParcels = require('./inbound-parcels').createInboundParcels({registerLeg,lockedLeg,checkBatch,
+const inboundParcels = require('./inbound-parcels').createInboundParcels({canViewOrder,registerLeg,lockedLeg,checkBatch,
   route, tx, get, list, put, del, getMeta, setMeta, uid, fail, audit, str, today, kdnCall, kdnConf, kd100Call, kd100Conf, crypto,
   userStoreScope, assertWhAllowed, DEFAULT_WH, cleanSupplyPipelineConfig,
 });
