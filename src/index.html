@@ -25724,6 +25724,67 @@ function renderGrainVehicles(body) {
     const dl = e.target.closest('[data-gv-del]'); if (dl) confirmBox('确定删除该车辆档案吗？', () => mutate('DELETE', '/api/grain-vehicles/' + dl.dataset.gvDel, undefined, '车辆已删除'));
   };
 }
+const calcGrainRoundOff = (due, m) => {
+  const dueCents = Math.round((Number(due) || 0) * 100);
+  if (dueCents <= 0) return { payable: 0, roundOff: 0 };
+  const unitCents = m === 'jiao' ? 10 : m === 'yuan' ? 100 : m === 'ten' ? 1000 : 0;
+  if (!unitCents || dueCents <= unitCents) return { payable: +(dueCents / 100).toFixed(2), roundOff: 0 };
+  const remCents = dueCents % unitCents;
+  return { payable: +((dueCents - remCents) / 100).toFixed(2), roundOff: +(remCents / 100).toFixed(2) };
+};
+function grainBalanceModal({title, due, amountLabel, accountLabel, dateLabel, okText, onSubmit}) {
+  const cents = Math.round(due * 100);
+  formModal({
+    title, okText,
+    data: { amount: cents / 100, roundMode: 'none', roundOff: 0, date: today(), account: acctDefault() },
+    fields: [
+      { n: 'amount', l: amountLabel, type: 'number', req: 1 },
+      { n: 'roundMode', l: '抹零 / 尾款减免', type: 'select', opts: [
+        ['none', '不抹零'], ['manual', '人工尾款减免（结清）'],
+        ['jiao', '抹去分（取整角）'], ['yuan', '抹去角分（取整元）'], ['ten', '抹去个位（取整十）']
+      ] },
+      { n: 'roundOff', l: '抹零金额（元）', type: 'number', req: 1 },
+      { n: 'roundOffReason', l: '抹零原因（≥1元必填）' },
+      { n: 'account', l: accountLabel, type: 'select', opts: acctOpts() },
+      { n: 'date', l: dateLabel, type: 'date', req: 1 },
+    ],
+    onSubmit: v => {
+      if (!amount.reportValidity() || !roundOff.reportValidity()) return;
+      if (v.roundMode === 'manual' && v.roundOff >= 1 && !v.roundOffReason)
+        return toast('人工尾款减免≥1元必须填写原因', 'error');
+      return onSubmit(v);
+    }
+  });
+  const { amount, roundOff, roundMode } = $('#mform').elements;
+  for (const field of [amount, roundOff]) {
+    field.min = '0';
+    field.max = String(cents / 100);
+    field.step = '0.01';
+  }
+  // Restore the original instalment when leaving settlement mode.
+  let ordinaryAmount = amount.value;
+  const complement = (source, target) => {
+    target.value = source.value && source.validity.valid
+      ? ((cents - Math.round(source.valueAsNumber * 100)) / 100).toFixed(2) : '';
+  };
+  amount.oninput = () => {
+    if (roundMode.value === 'none') ordinaryAmount = amount.value;
+    if (roundMode.value === 'manual') complement(amount, roundOff);
+  };
+  roundOff.oninput = () => {
+    if (roundMode.value === 'manual') complement(roundOff, amount);
+  };
+  roundMode.onchange = () => {
+    const mode = roundMode.value;
+    roundOff.readOnly = mode !== 'manual';
+    amount.readOnly = mode !== 'manual' && mode !== 'none';
+    if (mode === 'manual') return complement(amount, roundOff);
+    const calc = calcGrainRoundOff(due, mode);
+    amount.value = mode === 'none' ? ordinaryAmount : calc.payable.toFixed(2);
+    roundOff.value = calc.roundOff.toFixed(2);
+  };
+  roundMode.onchange();
+}
 function renderGrainTransports(body) {
   const all = db.grainTransports || [];
   const f = ui.gtFilter || (ui.gtFilter = { from: '', to: '', q: '', status: '' });
@@ -25933,17 +25994,10 @@ function renderGrainTransports(body) {
       const t = byId(all, py.dataset.gtPay); if (!t) return;
       const rem = +(t.remainingAmount ?? ((t.totalFee || 0) - (t.paid || 0) - (t.roundOff || 0))).toFixed(2);
       const reqKey = typeof safeUUID === 'function' ? safeUUID() : ('gtp-' + Date.now() + '-' + Math.random().toString(36).slice(2));
-      formModal({
+      grainBalanceModal({
         title: '支付司机运费 · ' + t.no,
-        data: { amount: rem, roundMode: 'none', roundOff: 0, roundOffReason: '', date: today(), account: acctDefault() },
-        fields: [
-          { n: 'amount', l: '实付金额（元，仅尾款减免时可填 0）', type: 'number', req: 1 },
-          { n: 'roundMode', l: '抹零 / 尾款减免方式', type: 'select', opts: [['none', '不抹零'], ['manual', '人工尾款减免（结清）']] },
-          { n: 'roundOff', l: '抹零金额（元）', type: 'number' },
-          { n: 'roundOffReason', l: '抹零原因（≥1元必填）' },
-          { n: 'account', l: '付款账户', type: 'select', opts: acctOpts() },
-          { n: 'date', l: '付款日期', type: 'date', req: 1 },
-        ],
+        due: rem,
+        amountLabel: '实付金额（元，仅尾款减免时可填 0）', accountLabel: '付款账户', dateLabel: '付款日期',
         okText: '确认支付 / 结清',
         onSubmit: v => mutate('POST', `/api/grain-transports/${t.id}/pay`, { ...v, amount: +v.amount || 0, roundOff: +v.roundOff || 0, roundMode: v.roundMode || 'none', idempotencyKey: reqKey }, '运费已结算')
       });
@@ -26491,17 +26545,10 @@ function renderDryingSettle(body) {
     if (py) {
       const s = byId(settles, py.dataset.dsPay); if (!s) return;
       const reqKey = typeof safeUUID === 'function' ? safeUUID() : ('dsp-' + Date.now() + '-' + Math.random().toString(36).slice(2));
-      formModal({
+      grainBalanceModal({
         title: '出纳支付烘干费 · ' + s.no,
-        data: { amount: s.remainingAmount ?? s.totalAmount, roundMode: 'none', roundOff: 0, roundOffReason: '', date: today(), account: acctDefault() },
-        fields: [
-          { n: 'amount', l: '实付金额（元）', type: 'number', req: 1 },
-          { n: 'roundMode', l: '抹零 / 尾款减免', type: 'select', opts: [['none', '不抹零'], ['manual', '人工尾款减免（结清）']] },
-          { n: 'roundOff', l: '抹零金额（元）', type: 'number' },
-          { n: 'roundOffReason', l: '抹零原因（≥1元必填）' },
-          { n: 'account', l: '付款账户', type: 'select', opts: acctOpts() },
-          { n: 'date', l: '日期', type: 'date', req: 1 },
-        ],
+        due: s.remainingAmount ?? (s.totalAmount - (s.paid || 0) - (s.roundOff || 0)),
+        amountLabel: '实付金额（元）', accountLabel: '付款账户', dateLabel: '日期',
         okText: '确认支付并记财务',
         onSubmit: v => mutate('POST', `/api/drying-settlements/${s.id}/pay`, { ...v, amount: +v.amount || 0, roundOff: +v.roundOff || 0, idempotencyKey: reqKey }, '烘干费已支付入账')
       });
@@ -26702,17 +26749,10 @@ function renderGrainSettle(body) {
     if (py) {
       const s = byId(summaries, py.dataset.gsPay); if (!s) return;
       const reqKey = typeof safeUUID === 'function' ? safeUUID() : ('gsp-' + Date.now() + '-' + Math.random().toString(36).slice(2));
-      formModal({
+      grainBalanceModal({
         title: '出纳收/付款结算 · ' + s.no,
-        data: { amount: s.remainingAmount ?? s.totalAmount, roundMode: 'none', roundOff: 0, roundOffReason: '', date: today(), account: acctDefault() },
-        fields: [
-          { n: 'amount', l: '实结金额（元）', type: 'number', req: 1 },
-          { n: 'roundMode', l: '抹零 / 尾款减免', type: 'select', opts: [['none', '不抹零'], ['manual', '人工尾款减免（结清）']] },
-          { n: 'roundOff', l: '抹零金额（元）', type: 'number' },
-          { n: 'roundOffReason', l: '抹零原因（≥1元必填）' },
-          { n: 'account', l: '资金账户', type: 'select', opts: acctOpts() },
-          { n: 'date', l: '日期', type: 'date', req: 1 },
-        ],
+        due: s.remainingAmount ?? (s.totalAmount - (s.prepaidAmount || 0) - (s.paid || 0) - (s.roundOff || 0)),
+        amountLabel: '实结金额（元）', accountLabel: '资金账户', dateLabel: '日期',
         okText: '确认结算并记财务',
         onSubmit: v => mutate('POST', `/api/grain-settlements/${s.id}/pay`, { ...v, amount: +v.amount || 0, roundOff: +v.roundOff || 0, idempotencyKey: reqKey }, '汇总结算已入账')
       });
@@ -40636,14 +40676,6 @@ const A = {
       <label class="field span2"><span>备注 / 抹零原因</span><input id="gpNote" placeholder="选择抹零规则将自动备注抹零金额；人工尾款减免≥1元请填写原因"></label>
     </div><div id="gpRoundHint" class="sub-t" style="margin-top:8px"></div></div>
     <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="gpSave">${ic('check')}确认入账</button></div>`);
-    const calcGrainRoundOff = (due, m) => {
-      const dueCents = Math.round((Number(due) || 0) * 100);
-      if (dueCents <= 0) return { payable: 0, roundOff: 0 };
-      const unitCents = m === 'jiao' ? 10 : m === 'yuan' ? 100 : m === 'ten' ? 1000 : 0;
-      if (!unitCents || dueCents <= unitCents) return { payable: +(dueCents / 100).toFixed(2), roundOff: 0 };
-      const remCents = dueCents % unitCents;
-      return { payable: +((dueCents - remCents) / 100).toFixed(2), roundOff: +(remCents / 100).toFixed(2) };
-    };
     $('#gpRound').onchange = () => {
       const m = $('#gpRound').value;
       if (m === 'manual') { syncManualRo(); return; }

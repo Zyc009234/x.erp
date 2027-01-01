@@ -261,7 +261,7 @@ test('Pragmatic 3A Batch 2 - H12: exact rule round-off parity, partial pay requi
 
     // Verify UI calcGrainRoundOff helper in src/index.html matches
     const hStart = HTML.indexOf('const calcGrainRoundOff =');
-    const hEnd = HTML.indexOf("$('#gpRound').onchange");
+    const hEnd = HTML.indexOf('function grainBalanceModal', hStart);
     assert.ok(hStart > 0 && hEnd > hStart);
     const fnBox = {};
     vm.runInNewContext(`${HTML.slice(hStart, hEnd)}\nthis.calc = calcGrainRoundOff;`, fnBox);
@@ -276,7 +276,83 @@ test('Pragmatic 3A Batch 2 - H12: exact rule round-off parity, partial pay requi
     const trPaid = await h.ok('POST', `/api/grain-transports/${tr.id}/pay`, { amount: 100, roundOff: 0.03 });
     assert.equal(trPaid.status, '已结算');
     assert.equal(trPaid.roundOff, 0.03);
+
+    // #393: settle the outstanding balance after an ordinary instalment.
+    for (const [roundMode, amount, roundOff] of [['manual', 72.4, 1.05], ['jiao', 73.4, 0.05], ['yuan', 73, 0.45], ['ten', 70, 3.45]]) {
+      const doc = await h.ok('POST', '/api/grain-transports', {
+        date: '2026-12-23', plateNo: '鲁A12345', feeMode: '按趟', unitFee: 123.45, baseFee: 123.45, freightPayer: '公司垫付',
+      });
+      const url = '/api/grain-transports/' + doc.id;
+      await h.ok('POST', url + '/approve', {});
+      const partial = await h.ok('POST', url + '/pay', { amount: 50, roundMode: 'none', roundOff: 0 });
+      assert.equal(partial.status, '部分结算');
+      assert.equal(partial.remainingAmount, 73.45);
+      const settled = await h.ok('POST', url + '/pay', { amount, roundMode, roundOff, roundOffReason: roundMode === 'manual' ? '协商减免' : '' });
+      assert.equal(settled.status, '已结算');
+      assert.equal(settled.remainingAmount, 0);
+      assert.equal(settled.roundOff, roundOff);
+      if (roundMode === 'manual') assert.equal(settled.roundOffHistory.at(-1).reason, '协商减免');
+    }
   } finally {
     await h.close();
   }
+});
+
+test('#393 grain balance modal keeps instalments separate from explicit final settlement', () => {
+  const source = HTML.slice(HTML.indexOf('const calcGrainRoundOff ='), HTML.indexOf('function renderGrainTransports'));
+  const field = () => ({
+    value: '', validity: { valid: true },
+    get valueAsNumber() { return Number(this.value); },
+    reportValidity() { return this.validity.valid; },
+    edit(value) { this.value = value; this.oninput(); }
+  });
+  const amount = field(), roundOff = field(), roundMode = field();
+  const select = mode => { roundMode.value = mode; roundMode.onchange(); };
+  let submit, sent, error;
+  const context = {
+    $: () => ({ elements: { amount, roundOff, roundMode } }),
+    today: () => '2027-01-01', acctDefault: () => 'test', acctOpts: () => [],
+    toast: message => { error = message; },
+    formModal({ data, onSubmit }) {
+      amount.value = String(data.amount);
+      roundMode.value = data.roundMode;
+      submit = reason => onSubmit({ amount: +amount.value, roundOff: +roundOff.value, roundMode: roundMode.value, roundOffReason: reason });
+    }
+  };
+  vm.runInNewContext(source, context);
+  const open = due => context.grainBalanceModal({ due, onSubmit: v => { sent = v; } });
+  const pair = () => [+amount.value, +roundOff.value];
+  open(123.45);
+  assert.equal(roundMode.value, 'none');
+  assert.ok(roundOff.readOnly);
+  amount.edit('20');
+  submit();
+  assert.equal(sent.amount, 20);
+  assert.equal(sent.roundOff, 0);
+  select('manual');
+  assert.deepEqual(pair(), [20, 103.45]);
+  amount.edit('123.44');
+  assert.deepEqual(pair(), [123.44, 0.01]);
+  roundOff.edit('1.05');
+  assert.deepEqual(pair(), [122.4, 1.05]);
+  submit('');
+  assert.match(error, /原因/);
+  assert.equal(sent.amount, 20);
+  submit('协商');
+  assert.equal(sent.roundOffReason, '协商');
+  for (const [mode, pay, off] of [['jiao',123.4,0.05], ['yuan',123,0.45], ['ten',120,3.45]]) {
+    select(mode);
+    assert.ok(amount.readOnly && roundOff.readOnly);
+    assert.deepEqual(pair(), [pay, off]);
+  }
+  select('none');
+  assert.deepEqual(pair(), [20, 0]);
+  open(0.01);
+  select('ten');
+  assert.deepEqual(pair(), [0.01, 0]);
+  select('manual');
+  amount.edit('0');
+  assert.deepEqual(pair(), [0, 0.01]);
+  roundOff.edit('');
+  assert.equal(amount.value, '');
 });
