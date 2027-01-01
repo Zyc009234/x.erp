@@ -1,66 +1,68 @@
 {
   "schema": 1,
-  "latest": "3.2.1",
-  "publishedAt": "2026-12-30T20:38:00+08:00",
+  "latest": "3.2.2",
+  "publishedAt": "2027-01-01T10:41:21+08:00",
   "notes": [
-    "1. 业务功能增强：新增分类编码规则与自动续号、统一商品多入口搜索与过期筛选同步校验、销售打印排版优化、Word/WPS 富文本合同粘贴与明细表格/交货期/双方签章自定义、批量分类匹配与自然序号排序、采购申请固定人员审批设置、精简库存工作区完整供应商模块与可选废旧物资页签（默认关闭）",
-    "2. 看板与导入导出：三主题工作台均补齐库龄看板与预警，新增账套级工作台默认主题设置（默认沿用个人偏好）",
-    "新增统一下载中心与常用业务 Excel/CSV 导出一致化及重下记录",
-    "新增账套级可选「物资精简导入模板」（默认关闭，不影响原有 30 列标准模板与业务规则）",
-    "3. 纠错与稳定性修复：商品管理新增批量「误录纠错」流程（按原来源安全冲销草稿与审批，保留完整审计记录）",
-    "修复多门店可见范围权限保存问题，保持 3.2.0 与 3.2.0.1 旧账套升级兼容与历史数据完整保留。"
+    "1. 合同与附件增强：新增分类可搜索通用合同变量库（纯文本/富文本/Word粘贴通用，统一前后端含税金额大写及需供双方资料变量，防止换单残留）",
+    "新增 APP 内嵌 PDF 附件查看器（安卓/鸿蒙直接分页缩放旋转与全页/当前页打印，零第三方外传）",
+    "2. 财务与导入扩容：新增期初应收/应付核销与多币种快照（复用收付款分摊，支持部分/超额显式拆分、反核销与按实际核销日分期生成凭证）",
+    "商品分类总量上限扩展至 10000 并优化大分类树性能",
+    "新增同编码多批次独立成本导入、自定义模板列与历史库龄入账",
+    "3. 采购到货与低库存闭环：新增可选供应商发货与快递逐站签收台账（自定义站点与路线、本人/代录与批量确认、采购在途细分与归属核对）",
+    "库存预警支持跨页批量生成入库草稿、按人员/仓库过滤提醒与工作台自定义标题",
+    "4. 新装体验：全平台新装默认附带独立「示例账套」（正式账套保持干净，支持混入保护与安全清空备份），并附带示例账套四语会计口径说明。"
   ],
   "packages": {
     "fnos": {
-      "version": "3.2.1",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.2.1/xerp-3.2.1.fpk",
-      "sha256": "1ee709f721231c1a46b7654f06f3d52d880f66776136c14d89e0a701897f68f0",
-      "size": 3310017,
-      "file": "xerp-3.2.1.fpk",
+      "version": "3.2.2",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.2.2/xerp-3.2.2.fpk",
+      "sha256": "8346f13257fb638756763a20dbd7cceb6c9850a1457b67c8efde179dab6177be",
+      "size": 4553671,
+      "file": "xerp-3.2.2.fpk",
       "kind": "fpk"
     },
     "windows": {
-      "version": "3.2.1",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.2.1/xerp-3.2.1-windows-x64-setup.exe",
-      "sha256": "5a8e652af22be3814cfc20c75974ed781ef34ea4eedd580068f6f8dabb8e610b",
-      "size": 25474038,
-      "file": "xerp-3.2.1-windows-x64-setup.exe",
+      "version": "3.2.2",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.2.2/xerp-3.2.2-windows-x64-setup.exe",
+      "sha256": "99a276c77a6710161062bd52d59623ba3fb8cbad7c4fdc37c5b38988f4c3b76b",
+      "size": 26254677,
+      "file": "xerp-3.2.2-windows-x64-setup.exe",
       "kind": "exe"
     },
     "android": {
-      "version": "3.2.1",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.2.1/xerp-3.2.1-android.apk",
-      "sha256": "4a9c9ea0bb19180c3c2b2a63dd11b005e2607a468400d6a73927f427a79899bb",
+      "version": "3.2.2",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.2.2/xerp-3.2.2-android.apk",
+      "sha256": "40a0a9e7d5361b9c56992eeea15e295d34724e414de3de8b74e46f278ecfec5a",
       "size": 291617,
-      "file": "xerp-3.2.1-android.apk",
+      "file": "xerp-3.2.2-android.apk",
       "kind": "apk",
-      "versionCode": 30201
+      "versionCode": 30202
     },
     "androidMobile": {
-      "version": "3.2.1",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.2.1/xerp-mobile-3.2.1-android.apk",
-      "sha256": "f74ae52294d089a1e2d8bfabc481fa53af589a11a2aa21fb39d87276c199099b",
+      "version": "3.2.2",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.2.2/xerp-mobile-3.2.2-android.apk",
+      "sha256": "ea450e725dc1aa7cfed9bd88ce717dca44cbe1092436451c5bab1f4b7275a209",
       "size": 299841,
-      "file": "xerp-mobile-3.2.1-android.apk",
+      "file": "xerp-mobile-3.2.2-android.apk",
       "kind": "apk",
-      "versionCode": 30201
+      "versionCode": 30202
     },
     "scanner": {
-      "version": "3.2.1",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.2.1/xerp-scanner-3.2.1-android.apk",
-      "sha256": "fc56c92a60d6cc4e7dacc961f3229f383abc9f5cf6cfa6fbeef652bb1938b83f",
+      "version": "3.2.2",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.2.2/xerp-scanner-3.2.2-android.apk",
+      "sha256": "9d4b1edd3468d577199c7310a5a64400be83acd80fd0211e969a0a85c0c2450f",
       "size": 799592,
-      "file": "xerp-scanner-3.2.1-android.apk",
+      "file": "xerp-scanner-3.2.2-android.apk",
       "kind": "apk",
-      "versionCode": 30201
+      "versionCode": 30202
     },
     "docker": {
-      "version": "3.2.1",
+      "version": "3.2.2",
       "kind": "docker",
-      "image": "ghcr.io/zyc009234/xerp:3.2.1",
+      "image": "ghcr.io/zyc009234/xerp:3.2.2",
       "offline": [
-        "https://github.com/Zyc009234/x.erp/releases/download/v3.2.1/xerp-3.2.1-docker-amd64.tar.gz",
-        "https://github.com/Zyc009234/x.erp/releases/download/v3.2.1/xerp-3.2.1-docker-arm64.tar.gz"
+        "https://github.com/Zyc009234/x.erp/releases/download/v3.2.2/xerp-3.2.2-docker-amd64.tar.gz",
+        "https://github.com/Zyc009234/x.erp/releases/download/v3.2.2/xerp-3.2.2-docker-arm64.tar.gz"
       ],
       "note": "也可以下载离线包 docker load"
     }
