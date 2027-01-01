@@ -86,7 +86,46 @@ function canonicalHash(val) {
   return crypto.createHash('sha256').update(JSON.stringify(canonicalize(val))).digest('hex');
 }
 
-function buildDemoManifest({ colsMap = {}, pmTablesMap = {}, costLayerIds = [] } = {}) {
+function buildDemoPdfBuffer() {
+  const pages = [
+    'x.erp Demo PDF (Fictional) - Page 1 of 2',
+    'x.erp Demo PDF (Fictional) - Page 2 of 2',
+  ];
+  const objs = [
+    '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n',
+    `2 0 obj << /Type /Pages /Count ${pages.length} /Kids [ ${pages.map((_, i) => `${3 + i * 2} 0 R`).join(' ')} ] >> endobj\n`,
+  ];
+  const fontId = 3 + pages.length * 2;
+  pages.forEach((text, i) => {
+    const pid = 3 + i * 2;
+    const cid = pid + 1;
+    const sub = i === 0
+      ? 'This fictional sample attachment lets you test zoom, rotate, paging & print.'
+      : 'No real customer, legal, or financial data is contained in this PDF.';
+    const stream = `BT /F1 18 Tf 56 720 Td (${text}) Tj 0 -36 Td /F1 12 Tf (${sub}) Tj ET\n`;
+    objs.push(`${pid} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 ${fontId} 0 R >> >> /Contents ${cid} 0 R >> endobj\n`);
+    objs.push(`${cid} 0 obj << /Length ${Buffer.byteLength(stream, 'latin1')} >> stream\n${stream}endstream endobj\n`);
+  });
+  objs.push(`${fontId} 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n`);
+  const parts = [Buffer.from('%PDF-1.4\n', 'latin1')];
+  const offsets = [0];
+  let cursor = parts[0].length;
+  for (const o of objs) {
+    offsets.push(cursor);
+    const b = Buffer.from(o, 'latin1');
+    parts.push(b);
+    cursor += b.length;
+  }
+  const xref = [`xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`];
+  for (let i = 1; i < offsets.length; i++) {
+    xref.push(`${String(offsets[i]).padStart(10, '0')} 00000 n \n`);
+  }
+  xref.push(`trailer << /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${cursor}\n%%EOF\n`);
+  parts.push(Buffer.from(xref.join(''), 'latin1'));
+  return Buffer.concat(parts);
+}
+
+function buildDemoManifest({ colsMap = {}, pmTablesMap = {}, costLayerIds = [], imageHashes = {} } = {}) {
   const cols = {};
   let seededCount = 0;
   for (const [col, rows] of Object.entries(colsMap)) {
@@ -110,11 +149,13 @@ function buildDemoManifest({ colsMap = {}, pmTablesMap = {}, costLayerIds = [] }
     }
     if (Object.keys(map).length) pm[tbl] = map;
   }
+  const images = imageHashes && typeof imageHashes === 'object' ? { ...imageHashes } : {};
   return {
     version: DEMO_SEED_VERSION,
     seededCount,
     cols,
     pm,
+    images,
     costLayerIds: Array.isArray(costLayerIds) ? [...costLayerIds].map(String).sort() : [],
   };
 }
@@ -126,6 +167,7 @@ function inspectDemoMixedData({
   currentColsMap = {},
   currentPmTablesMap = {},
   imageIds = [],
+  imageHashes = null,
   ecommerceCount = 0,
 } = {}) {
   if (!manifest || typeof manifest !== 'object' || !manifest.cols) {
@@ -177,16 +219,31 @@ function inspectDemoMixedData({
     if (SYSTEM_DERIVED_BUCKETS.has(`project_${tbl}`)) continue;
     checkBucket(`project_${tbl}`, (manifest.pm || {})[tbl], currentPmTablesMap[tbl]);
   }
-  const extraImagesCount = Array.isArray(imageIds) ? imageIds.length : 0;
-  if (extraImagesCount > 0) {
-    byCollection.push({ col: 'images', added: extraImagesCount, modified: 0, sampleIds: imageIds.slice(0, 5).map(String) });
+  const expImages = manifest.images && typeof manifest.images === 'object' ? manifest.images : null;
+  let extraImagesCount = 0;
+  let modImagesCount = 0;
+  const badImageIds = [];
+  for (const idRaw of Array.isArray(imageIds) ? imageIds : []) {
+    const id = String(idRaw);
+    if (!expImages || !Object.prototype.hasOwnProperty.call(expImages, id)) {
+      extraImagesCount++;
+      if (badImageIds.length < 5) badImageIds.push(id);
+    } else if (imageHashes && imageHashes[id] && imageHashes[id] !== expImages[id]) {
+      modImagesCount++;
+      if (badImageIds.length < 5) badImageIds.push(id);
+    }
+  }
+  if (extraImagesCount > 0 || modImagesCount > 0) {
+    addedCount += extraImagesCount;
+    modifiedCount += modImagesCount;
+    byCollection.push({ col: 'images', added: extraImagesCount, modified: modImagesCount, sampleIds: badImageIds });
   }
   const ecCount = Math.max(0, Number(ecommerceCount) || 0);
   if (ecCount > 0) {
     byCollection.push({ col: 'ecommerce', added: ecCount, modified: 0, sampleIds: [] });
   }
 
-  const totalMixed = addedCount + modifiedCount + extraImagesCount + ecCount;
+  const totalMixed = addedCount + modifiedCount + ecCount;
   return {
     mixed: totalMixed > 0,
     addedCount,
@@ -919,11 +976,11 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
     { id: 'demo_fin_rent', date: dRent, type: 'expense', category: '房租', amount: 8000, method: '银行转账', account: 'demo_acct_bank', ref: '', note: `${ym} 虚构办公场地租金` },
     { id: 'demo_fin_salary', date: dPay, type: 'expense', category: '工资', amount: salaryTotal, method: '银行转账', account: 'demo_acct_bank', ref: `demo_pay_1`, note: `${ym} 虚构工资发放（与工资表对平）` },
     { id: 'demo_fin_util', date: dUtil, type: 'expense', category: '水电', amount: 1200, method: '银行转账', account: 'demo_acct_bank', ref: '', note: `${ym} 虚构水电费用` },
-    { id: 'demo_fin_exp1', date: dExp1, type: 'expense', category: '差旅', amount: 650, method: '现金', account: 'demo_acct_cash', ref: tagNo('BX', 1), note: '已报销差旅费示例' },
+    { id: 'demo_fin_exp1', date: dExp1, type: 'expense', category: '差旅', amount: 650, method: '现金', account: 'demo_acct_cash', exp: 'demo_exp_1', ref: tagNo('BX', 1), note: '已报销差旅费示例' },
     { id: 'demo_fin_adv1', date: dAdv1, type: 'expense', category: '备用金发放', nonExpense: true, amount: 2000, method: '银行转账', account: 'demo_acct_bank', ref: adv1No, note: '备用金发放 · 示例-张经理：示例员工备用金', operator: adminName },
     { id: 'demo_fin_rep1', date: dRep1, type: 'income', category: '维修收款', amount: 380, method: '银行转账', account: 'demo_acct_bank', ref: rep1No, currency: 'CNY', storeId: 'w1', note: '示例维修工单收款' },
-    { id: 'demo_fin_open_ar1', date: dGl4, type: 'income', category: '期初应收核销', amount: 1200, method: '银行转账', account: 'demo_acct_bank', ref: '', currency: 'CNY', storeId: 'w1', note: '示例-青蓝智能装备厂期初应收部分核销（原3000元，核销1200元，余1800元）' },
-    { id: 'demo_fin_open_ap1', date: dGl4, type: 'expense', category: '期初应付核销', amount: 800, method: '银行转账', account: 'demo_acct_bank', ref: '', currency: 'CNY', storeId: 'w1', note: '示例-恒达化工原料供应期初应付部分核销（原2000元，核销800元，余1200元）' },
+    { id: 'demo_fin_open_ar1', date: dGl4, type: 'income', category: '销售收款', amount: 1200, method: '银行转账', account: 'demo_acct_bank', ref: '期初应收余额', currency: 'CNY', storeId: 'w1', partyType: 'customer', partyId: 'demo_c2', partyName: '示例-青蓝智能装备厂', note: '示例-青蓝智能装备厂期初应收部分核销（原3000元，核销1200元，余1800元）' },
+    { id: 'demo_fin_open_ap1', date: dGl4, type: 'expense', category: '采购付款', amount: 800, method: '银行转账', account: 'demo_acct_bank', ref: '期初应付余额', currency: 'CNY', storeId: 'w1', partyType: 'supplier', partyId: 'demo_s2', partyName: '示例-恒达化工原料供应', note: '示例-恒达化工原料供应期初应付部分核销（原2000元，核销800元，余1200元）' },
   ];
   const acctTransfers = [
     { id: 'demo_xfer_1', date: dGl4, from: 'demo_acct_bank', to: 'demo_acct_cash', amount: 3000, note: '示例-对公银行取现补充备用现金', operator: adminName },
@@ -1024,7 +1081,14 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
     {
       id: glBookId, code: 'primary', name: '示例-主核算账簿', standard: 'small', currency: 'CNY',
       startDate: monthStart, independentReview: false, legacyPolicy: 'review', enabled: true, version: 1,
-      rules: glRules, categoryMap: {}, accountMap: {}, openingBalances: {},
+      rules: glRules, categoryMap: {}, accountMap: {},
+      openingBalances: {
+        '1002': { debitCents: 20000000, creditCents: 0 },
+        '1001': { debitCents: 1000000, creditCents: 0 },
+        '1122': { debitCents: 300000, creditCents: 0 },
+        '2202': { debitCents: 0, creditCents: 200000 },
+        '4001': { debitCents: 0, creditCents: 21100000 },
+      },
     },
   ];
   const glSubjects = [];
@@ -1041,23 +1105,10 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
   const glPeriods = [
     { id: glPeriodId, bookId: glBookId, name: ym, start: monthStart, end: monthEnd, status: 'open', version: 1 },
   ];
-  const glLine = (id, subjectCode, subjectName, debitCents, creditCents, summary) => ({
-    id, subjectCode, subjectName, debitCents, creditCents, summary, aux: {},
+  const glLine = (id, subjectCode, subjectName, debitCents, creditCents, summary, aux = {}) => ({
+    id, subjectCode, subjectName, debitCents, creditCents, summary, aux,
   });
   const glVouchers = [
-    {
-      id: 'demo_glv_1', bookId: glBookId, periodId: glPeriodId, date: dGl1, originalDate: dGl1,
-      no: tagNo('JV', 1), kind: 'manual', sourceKey: '', sourceEventId: '', ruleVersion: 1,
-      exchangeRate: null, currency: 'CNY', status: 'posted', version: 1,
-      summary: '示例期初货币资金与往来建账', creatorId: adminUserId, at: stamp(dGl1),
-      lines: [
-        glLine('demo_gll_1a', '1002', '银行存款', 20000000, 0, '示例对公银行期初'),
-        glLine('demo_gll_1b', '1001', '库存现金', 1000000, 0, '示例备用现金期初'),
-        glLine('demo_gll_1d', '1122', '应收账款', 300000, 0, '示例青蓝智能期初应收'),
-        glLine('demo_gll_1e', '2202', '应付账款', 0, 200000, '示例恒达化工期初应付'),
-        glLine('demo_gll_1c', '4001', '期初权益', 0, 21100000, '示例期初权益'),
-      ],
-    },
     {
       id: 'demo_glv_2', bookId: glBookId, periodId: glPeriodId, date: dGl2, originalDate: dGl2,
       no: tagNo('JV', 2), kind: 'manual', sourceKey: '', sourceEventId: '', ruleVersion: 1,
@@ -1079,18 +1130,38 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       ],
     },
     {
-      id: 'demo_glv_4', bookId: glBookId, periodId: glPeriodId, date: dGl4, originalDate: dGl4,
-      no: tagNo('JV', 4), kind: 'manual', sourceKey: '', sourceEventId: '', ruleVersion: 1,
+      id: 'demo_glv_rent', bookId: glBookId, periodId: glPeriodId, date: dRent, originalDate: dRent,
+      no: tagNo('JV', 4), kind: 'business', sourceKey: 'finance:demo_fin_rent', sourceEventId: '', ruleVersion: 1,
       exchangeRate: null, currency: 'CNY', status: 'posted', version: 1,
-      summary: '示例房租、工资与水电管理费用', creatorId: adminUserId, at: stamp(dGl4),
+      summary: '示例房租支出', creatorId: adminUserId, at: stamp(dRent),
       lines: [
-        glLine('demo_gll_4a', '6602', '管理费用', (8000 + salaryTotal + 1200) * 100, 0, '示例房租、工资及水电支出'),
-        glLine('demo_gll_4b', '1002', '银行存款', 0, (8000 + salaryTotal + 1200) * 100, '银行支付示例费用'),
+        glLine('demo_gll_rent_a', '6602', '管理费用', 800000, 0, '房租'),
+        glLine('demo_gll_rent_b', '1002', '银行存款', 0, 800000, '房租', { accountId: 'demo_acct_bank' }),
+      ],
+    },
+    {
+      id: 'demo_glv_salary', bookId: glBookId, periodId: glPeriodId, date: dPay, originalDate: dPay,
+      no: tagNo('JV', 5), kind: 'business', sourceKey: 'finance:demo_fin_salary', sourceEventId: '', ruleVersion: 1,
+      exchangeRate: null, currency: 'CNY', status: 'posted', version: 1,
+      summary: '示例工资发放', creatorId: adminUserId, at: stamp(dPay),
+      lines: [
+        glLine('demo_gll_sal_a', '6602', '管理费用', salaryTotal * 100, 0, '工资'),
+        glLine('demo_gll_sal_b', '1002', '银行存款', 0, salaryTotal * 100, '工资', { accountId: 'demo_acct_bank' }),
+      ],
+    },
+    {
+      id: 'demo_glv_util', bookId: glBookId, periodId: glPeriodId, date: dUtil, originalDate: dUtil,
+      no: tagNo('JV', 6), kind: 'business', sourceKey: 'finance:demo_fin_util', sourceEventId: '', ruleVersion: 1,
+      exchangeRate: null, currency: 'CNY', status: 'posted', version: 1,
+      summary: '示例水电支出', creatorId: adminUserId, at: stamp(dUtil),
+      lines: [
+        glLine('demo_gll_util_a', '6602', '管理费用', 120000, 0, '水电'),
+        glLine('demo_gll_util_b', '1002', '银行存款', 0, 120000, '水电', { accountId: 'demo_acct_bank' }),
       ],
     },
     {
       id: 'demo_glv_5', bookId: glBookId, periodId: glPeriodId, date: dGl4, originalDate: dGl4,
-      no: tagNo('JV', 5), kind: 'manual', sourceKey: '', sourceEventId: '', ruleVersion: 1,
+      no: tagNo('JV', 7), kind: 'manual', sourceKey: '', sourceEventId: '', ruleVersion: 1,
       exchangeRate: null, currency: 'CNY', status: 'posted', version: 1,
       summary: '示例往来首付款及退货退款（与银行流水对平）', creatorId: adminUserId, at: stamp(dGl4),
       lines: [
@@ -1105,48 +1176,106 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       ],
     },
     {
-      id: 'demo_glv_6', bookId: glBookId, periodId: glPeriodId, date: dGl4, originalDate: dGl4,
-      no: tagNo('JV', 6), kind: 'manual', sourceKey: '', sourceEventId: '', ruleVersion: 1,
+      id: 'demo_glv_exp_acc', bookId: glBookId, periodId: glPeriodId, date: dExp1, originalDate: dExp1,
+      no: tagNo('JV', 8), kind: 'business', sourceKey: 'expenses:demo_exp_1', sourceEventId: '', ruleVersion: 1,
       exchangeRate: null, currency: 'CNY', status: 'posted', version: 1,
-      summary: '示例现金报销与备用金发放', creatorId: adminUserId, at: stamp(dGl4),
+      summary: '示例差旅报销计提', creatorId: adminUserId, at: stamp(dExp1),
       lines: [
-        glLine('demo_gll_6a', '6602', '管理费用', 65000, 0, '已报销差旅费示例'),
-        glLine('demo_gll_6b', '1001', '库存现金', 0, 65000, '现金支付差旅报销'),
-        glLine('demo_gll_6c', '1221', '备用金', 200000, 0, `备用金发放 ${adv1No}`),
-        glLine('demo_gll_6d', '1002', '银行存款', 0, 200000, `银行发放备用金 ${adv1No}`),
+        glLine('demo_gll_expa_1', '6602', '管理费用', 65000, 0, tagNo('BX', 1)),
+        glLine('demo_gll_expa_2', '2241', '其他应付款', 0, 65000, tagNo('BX', 1)),
+      ],
+    },
+    {
+      id: 'demo_glv_exp_pay', bookId: glBookId, periodId: glPeriodId, date: dExp1, originalDate: dExp1,
+      no: tagNo('JV', 9), kind: 'business', sourceKey: 'finance:demo_fin_exp1', sourceEventId: '', ruleVersion: 1,
+      exchangeRate: null, currency: 'CNY', status: 'posted', version: 1,
+      summary: '示例差旅报销现金付款', creatorId: adminUserId, at: stamp(dExp1),
+      lines: [
+        glLine('demo_gll_expp_1', '2241', '其他应付款', 65000, 0, '差旅'),
+        glLine('demo_gll_expp_2', '1001', '库存现金', 0, 65000, '差旅', { accountId: 'demo_acct_cash' }),
+      ],
+    },
+    {
+      id: 'demo_glv_adv', bookId: glBookId, periodId: glPeriodId, date: dAdv1, originalDate: dAdv1,
+      no: tagNo('JV', 10), kind: 'business', sourceKey: 'finance:demo_fin_adv1', sourceEventId: '', ruleVersion: 1,
+      exchangeRate: null, currency: 'CNY', status: 'posted', version: 1,
+      summary: '示例备用金发放', creatorId: adminUserId, at: stamp(dAdv1),
+      lines: [
+        glLine('demo_gll_adv_1', '1221', '备用金', 200000, 0, '备用金发放'),
+        glLine('demo_gll_adv_2', '1002', '银行存款', 0, 200000, '备用金发放', { accountId: 'demo_acct_bank' }),
       ],
     },
     {
       id: 'demo_glv_7', bookId: glBookId, periodId: glPeriodId, date: dGl4, originalDate: dGl4,
-      no: tagNo('JV', 7), kind: 'manual', sourceKey: '', sourceEventId: '', ruleVersion: 1,
+      no: tagNo('JV', 11), kind: 'business', sourceKey: 'acctTransfers:demo_xfer_1', sourceEventId: '', ruleVersion: 1,
       exchangeRate: null, currency: 'CNY', status: 'posted', version: 1,
       summary: '示例对公银行取现补充备用现金（内部划转）', creatorId: adminUserId, at: stamp(dGl4),
       lines: [
-        glLine('demo_gll_7a', '1001', '库存现金', 300000, 0, '取现补充备用现金'),
-        glLine('demo_gll_7b', '1002', '银行存款', 0, 300000, '银行账户转出现金'),
+        glLine('demo_gll_7a', '1001', '库存现金', 300000, 0, '取现补充备用现金', { accountId: 'demo_acct_cash' }),
+        glLine('demo_gll_7b', '1002', '银行存款', 0, 300000, '银行账户转出现金', { accountId: 'demo_acct_bank' }),
       ],
     },
     {
-      id: 'demo_glv_8', bookId: glBookId, periodId: glPeriodId, date: dGl4, originalDate: dGl4,
-      no: tagNo('JV', 8), kind: 'manual', sourceKey: '', sourceEventId: '', ruleVersion: 1,
+      id: 'demo_glv_8', bookId: glBookId, periodId: glPeriodId, date: dRep1, originalDate: dRep1,
+      no: tagNo('JV', 12), kind: 'business', sourceKey: 'finance:demo_fin_rep1', sourceEventId: '', ruleVersion: 1,
       exchangeRate: null, currency: 'CNY', status: 'posted', version: 1,
-      summary: '示例维修工单收款确认收入', creatorId: adminUserId, at: stamp(dGl4),
+      summary: '示例维修工单收款确认收入', creatorId: adminUserId, at: stamp(dRep1),
       lines: [
-        glLine('demo_gll_8a', '1002', '银行存款', 38000, 0, `收到维修款 ${rep1No}`),
-        glLine('demo_gll_8b', '6001', '销售收入', 0, 38000, `确认维修收入 ${rep1No}`),
+        glLine('demo_gll_8a', '1002', '银行存款', 38000, 0, '维修收款', { accountId: 'demo_acct_bank' }),
+        glLine('demo_gll_8b', '6001', '销售收入', 0, 38000, '维修收款'),
       ],
     },
     {
-      id: 'demo_glv_9', bookId: glBookId, periodId: glPeriodId, date: dGl4, originalDate: dGl4,
-      no: tagNo('JV', 9), kind: 'manual', sourceKey: '', sourceEventId: '', ruleVersion: 1,
+      id: 'demo_glv_open_ar_fin', bookId: glBookId, periodId: glPeriodId, date: dGl4, originalDate: dGl4,
+      no: tagNo('JV', 13), kind: 'business', sourceKey: 'finance:demo_fin_open_ar1', sourceEventId: '', ruleVersion: 1,
       exchangeRate: null, currency: 'CNY', status: 'posted', version: 1,
-      summary: '示例期初应收应付部分核销（与银行流水对平）', creatorId: adminUserId, at: stamp(dGl4),
+      summary: '示例期初应收核销收款（预收暂记）', creatorId: adminUserId, at: stamp(dGl4),
       lines: [
-        glLine('demo_gll_9a', '1002', '银行存款', 120000, 0, '青蓝智能期初应收核销收款'),
-        glLine('demo_gll_9b', '1122', '应收账款', 0, 120000, '核销青蓝智能期初应收1200元'),
-        glLine('demo_gll_9c', '2202', '应付账款', 80000, 0, '核销恒达化工期初应付800元'),
-        glLine('demo_gll_9d', '1002', '银行存款', 0, 80000, '恒达化工期初应付核销付款'),
+        glLine('demo_gll_oar_f1', '1002', '银行存款', 120000, 0, '销售收款', { accountId: 'demo_acct_bank' }),
+        glLine('demo_gll_oar_f2', '2203', '预收账款', 0, 120000, '销售收款', { customerId: 'demo_c2' }),
       ],
+    },
+    {
+      id: 'demo_glv_open_ar_pp', bookId: glBookId, periodId: glPeriodId, date: dGl4, originalDate: dGl4,
+      no: tagNo('JV', 14), kind: 'business', sourceKey: 'partyPayments:demo_pp_open_ar1:evt:demo_oae_ar1', sourceEventId: '', ruleVersion: 1,
+      exchangeRate: null, currency: 'CNY', status: 'posted', version: 1,
+      summary: '示例核销青蓝智能期初应收1200元', creatorId: adminUserId, at: stamp(dGl4),
+      lines: [
+        glLine('demo_gll_oar_p1', '2203', '预收账款', 120000, 0, '期初应收核销', { customerId: 'demo_c2' }),
+        glLine('demo_gll_oar_p2', '1122', '应收账款', 0, 120000, '期初应收核销', { customerId: 'demo_c2' }),
+      ],
+    },
+    {
+      id: 'demo_glv_open_ap_fin', bookId: glBookId, periodId: glPeriodId, date: dGl4, originalDate: dGl4,
+      no: tagNo('JV', 15), kind: 'business', sourceKey: 'finance:demo_fin_open_ap1', sourceEventId: '', ruleVersion: 1,
+      exchangeRate: null, currency: 'CNY', status: 'posted', version: 1,
+      summary: '示例期初应付核销付款（预付暂记）', creatorId: adminUserId, at: stamp(dGl4),
+      lines: [
+        glLine('demo_gll_oap_f1', '1123', '预付账款', 80000, 0, '采购付款', { supplierId: 'demo_s2' }),
+        glLine('demo_gll_oap_f2', '1002', '银行存款', 0, 80000, '采购付款', { accountId: 'demo_acct_bank' }),
+      ],
+    },
+    {
+      id: 'demo_glv_open_ap_pp', bookId: glBookId, periodId: glPeriodId, date: dGl4, originalDate: dGl4,
+      no: tagNo('JV', 16), kind: 'business', sourceKey: 'partyPayments:demo_pp_open_ap1:evt:demo_oae_ap1', sourceEventId: '', ruleVersion: 1,
+      exchangeRate: null, currency: 'CNY', status: 'posted', version: 1,
+      summary: '示例核销恒达化工期初应付800元', creatorId: adminUserId, at: stamp(dGl4),
+      lines: [
+        glLine('demo_gll_oap_p1', '2202', '应付账款', 80000, 0, '期初应付核销', { supplierId: 'demo_s2' }),
+        glLine('demo_gll_oap_p2', '1123', '预付账款', 0, 80000, '期初应付核销', { supplierId: 'demo_s2' }),
+      ],
+    },
+  ];
+
+  // Fictional 2-page PDF fixture for immediate built-in viewer demo (offline, zero external calls)
+  const demoPdfBuf = buildDemoPdfBuffer();
+  const demoPdfB64 = demoPdfBuf.toString('base64');
+  const demoPdfSize = demoPdfBuf.length;
+  const documentFiles = [
+    {
+      id: 'demo_docf_1', col: 'sales', recordId: 'demo_so_1',
+      by: adminUserId, uploaderName: adminName, at: stamp(dSo1),
+      name: '示例-虚构演示销售单据附件（2页）.pdf', mime: 'application/pdf', size: demoPdfSize,
     },
   ];
 
@@ -1154,13 +1283,13 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
   const contractTpls = [
     {
       id: 'demo_ctpl_1', name: '示例-标准销售合同模板', kind: '销售合同', bodyFormat: 'text',
-      body: '甲方（需方）：{{buyerName}}\n税号：{{buyerTaxId}}  开户行：{{buyerBankName}}  账号：{{buyerBankAccount}}\n乙方（供方）：{{sellerName}}\n税号：{{sellerTaxId}}\n合同编号：{{contractNo}}  签订日期：{{contractDate}}\n交货时间：{{deliveryTerm}}\n\n一、商品明细\n{{itemsTable}}\n\n二、合同金额\n含税合计：{{amountFormatted}}（大写：{{amountUpper}}）\n\n注：本合同为系统自带虚构演示模板，含通用合同变量示例。',
+      body: '甲方（需方）：{{buyerName}}\n税号：{{buyerTaxNo}}  开户行：{{buyerBankName}}  账号：{{buyerBankAccount}}\n乙方（供方）：{{sellerName}}\n税号：{{sellerTaxNo}}  开户行：{{sellerBankName}}  账号：{{sellerBankAccount}}\n合同编号：{{no}}  签订日期：{{date}}\n交货时间：{{deliveryTerm}}\n\n一、商品明细\n{{itemsTable}}\n\n二、合同金额\n含税合计：{{amountFormatted}}（大写：{{amountUpper}}）\n\n注：本合同为系统自带虚构演示模板，含通用合同变量示例。',
       layout: { paper: 'A4', title: '销售合同（示例）', signBlock: { enabled: true, title: '双方签章信息' } },
       createdAt: dInit,
     },
     {
       id: 'demo_ctpl_2', name: '示例-标准采购合同模板', kind: '采购合同', bodyFormat: 'text',
-      body: '需方：{{buyerName}}\n供方：{{sellerName}}\n合同编号：{{contractNo}}  签订日期：{{contractDate}}\n交货时间：{{deliveryTerm}}\n\n一、采购明细\n{{itemsTable}}\n\n二、合同金额\n含税合计：{{amountFormatted}}（大写：{{amountUpper}}）\n\n注：本合同为系统自带虚构演示模板。',
+      body: '需方：{{buyerName}}\n税号：{{buyerTaxNo}}\n供方：{{sellerName}}\n税号：{{sellerTaxNo}}  开户行：{{sellerBankName}}  账号：{{sellerBankAccount}}\n合同编号：{{no}}  签订日期：{{date}}\n交货时间：{{deliveryTerm}}\n\n一、采购明细\n{{itemsTable}}\n\n二、合同金额\n含税合计：{{amountFormatted}}（大写：{{amountUpper}}）\n\n注：本合同为系统自带虚构演示模板。',
       layout: { paper: 'A4', title: '采购合同（示例）', signBlock: { enabled: true, title: '双方签章信息' } },
       createdAt: dInit,
     },
@@ -1171,6 +1300,7 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       tplId: 'demo_ctpl_1', orderKind: 'sales', orderId: 'demo_so_1', orderNo: so1No,
       partyType: 'customer', partyId: 'demo_c1', partyName: '示例-星河机电有限公司', date: dSo1,
       amount: 5600, deliveryTerm: '收到款项后3个工作日', status: '执行中', contentFormat: 'text',
+      files: [{ key: 'demopdf1', name: '示例-虚构演示合同附件（2页）.pdf', mime: 'application/pdf', size: demoPdfSize }],
       content: `甲方（需方）：示例-星河机电有限公司\n乙方（供方）：${DEMO_COMPANY_DISPLAY}\n关联订单：${so1No}\n含税金额：¥5,600.00（伍仟陆佰元整）\n说明：虚构演示合同记录，不产生真实法律效力。`,
       note: '关联 demo_so_1（金额对平）', createdAt: dSo1,
     },
@@ -1497,6 +1627,7 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       glVouchers,
       contractTpls,
       contracts,
+      documentFiles,
       projects,
       projectManagement: { tables: pmTables, files: [] },
       engJobs,
@@ -1522,7 +1653,10 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       adminVehicles,
       adminVehicleLogs,
       todos,
-      images: [],
+      images: [
+        { id: 'ct_demo_ct_1_demopdf1', mime: 'application/pdf', data: demoPdfB64 },
+        { id: 'doc_demo_docf_1', mime: 'application/pdf', data: demoPdfB64 },
+      ],
     },
   };
 }
@@ -1535,6 +1669,7 @@ module.exports = {
   ALL_MODULE_KEYS,
   canonicalize,
   canonicalHash,
+  buildDemoPdfBuffer,
   buildDemoManifest,
   inspectDemoMixedData,
   buildDemoDataset,

@@ -251,7 +251,9 @@ test('T1: Fresh portal install creates clean formal ledger + coherent reconciled
     return r2(bal);
   };
   const glEnding = code => {
-    let dr = 0n, cr = 0n;
+    const ob = books[0]?.openingBalances?.[code] || {};
+    let dr = BigInt(Math.round(Number(ob.debitCents) || 0));
+    let cr = BigInt(Math.round(Number(ob.creditCents) || 0));
     for (const v of vouchers) {
       for (const l of v.lines) {
         if (l.subjectCode !== code) continue;
@@ -265,6 +267,10 @@ test('T1: Fresh portal install creates clean formal ledger + coherent reconciled
   assert.equal(glEnding('1002'), 148160, 'GL 1002 ending balance must match bank account');
   assert.equal(calcAcctBal('demo_acct_cash'), 12350, 'demo cash account balance must match');
   assert.equal(glEnding('1001'), 12350, 'GL 1001 ending balance must match cash account');
+  assert.equal(glEnding('2203'), 0, 'GL 2203 preReceipt clearing must be 0');
+  assert.equal(glEnding('1123'), 0, 'GL 1123 prepay clearing must be 0');
+  assert.equal(glEnding('2241'), 0, 'GL 2241 otherPayable clearing must be 0');
+  assert.equal(rep.trialBalanceCents, 0, 'GL trial balance must be exact 0');
   // Opening AR / AP partial write-off verification
   const c2 = dd.customers.find(x => x.id === 'demo_c2');
   const s2 = dd.suppliers.find(x => x.id === 'demo_s2');
@@ -680,7 +686,10 @@ test('Z 2027-01-01 00:17: cross-year & cross-month synthetic date matrix keeps r
       for (const x of d.acctTransfers) { if (x.from === acctId) b -= x.amount; if (x.to === acctId) b += x.amount; }
       return Math.round(b * 100);
     };
-    const glBal = (code) => d.glVouchers.flatMap(v => v.lines).filter(l => l.subjectCode === code).reduce((s, l) => s + (l.debitCents || 0) - (l.creditCents || 0), 0);
+    const glBal = (code) => {
+      const ob = d.glBooks[0]?.openingBalances?.[code] || {};
+      return (ob.debitCents || 0) - (ob.creditCents || 0) + d.glVouchers.flatMap(v => v.lines).filter(l => l.subjectCode === code).reduce((s, l) => s + (l.debitCents || 0) - (l.creditCents || 0), 0);
+    };
     assert.equal(finBal('demo_acct_bank', bankOp), glBal('1002'), `${todayStr}: bank vs GL 1002`);
     assert.equal(finBal('demo_acct_cash', cashOp), glBal('1001'), `${todayStr}: cash vs GL 1001`);
   }

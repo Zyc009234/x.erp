@@ -287,3 +287,293 @@ test('I3: Category capacity >1000 + multi-batch distinct-cost import + backup/re
     await s.stop();
   }
 });
+
+async function startPortalDemo() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-int8p-'));
+  const port = 19500 + Math.floor(Math.random() * 200);
+  const basePort = 19720 + Math.floor(Math.random() * 200);
+  const pwdFile = path.join(dir, 'init-pass.txt');
+  fs.writeFileSync(pwdFile, 'DemoPass123!');
+  const proc = spawn(process.execPath, [
+    path.join(ROOT, 'src', 'portal.js'),
+    '--data', dir, '--port', String(port), '--base-port', String(basePort), '--host', '127.0.0.1',
+    '--admin-password-file', pwdFile,
+  ], {
+    cwd: ROOT,
+    env: { ...process.env, TZ: 'Asia/Shanghai', XERP_STATS_URL: '', XERP_FEEDBACK_URL: '', XERP_CLOUD_URL: '' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let errLog = '';
+  proc.stderr.on('data', d => { errLog += d.toString(); });
+  const base = `http://127.0.0.1:${port}`;
+  const stop = async () => {
+    if (proc.exitCode === null) {
+      await new Promise(resolve => {
+        proc.once('exit', resolve);
+        try { proc.kill('SIGTERM'); } catch { resolve(); }
+        setTimeout(() => { try { proc.kill('SIGKILL'); } catch {} resolve(); }, 3000);
+      });
+    }
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  };
+  let token;
+  try {
+    await waitHealth(base);
+    const login = await ok(base, '', 'POST', '/api/portal/login', { username: 'admin', password: 'DemoPass123!' });
+    token = login.token;
+    await ok(base, token, 'POST', '/api/portal/switch', { company: 'demo' });
+  } catch (e) {
+    await stop();
+    throw new Error(`${e.message}\n${errLog}`);
+  }
+  return { base, dir, token, stop };
+}
+
+test('I4 (Dot P1 #1): Batch import × Category capacity 1005->1006, 9999->10000, 10000->10001 reject, historical 10003 reuse OK / create reject', async () => {
+  const s = await startServer();
+  try {
+    // 1. Seed 1005 categories
+    const cats1005 = Array.from({ length: 1005 }, (_, i) => `扩容类${String(i + 1).padStart(5, '0')}`);
+    await ok(s.base, s.token, 'PUT', '/api/categories', { list: cats1005 });
+
+    // Batch import creating 1006th category across 2 distinct-cost batches
+    const rows1006 = [
+      { sku: 'CAP-1006', name: '容量测试件', spec: 'A', category: '扩容类01006', unit: '个', batchNo: 'B1', origInDate: '2026-12-01', bookDate: '2026-12-01', cost: 10, stock: 2, wh: 'w1' },
+      { sku: 'CAP-1006', name: '容量测试件', spec: 'A', category: '扩容类01006', unit: '个', batchNo: 'B2', origInDate: '2026-12-02', bookDate: '2026-12-02', cost: 12, stock: 3, wh: 'w1' },
+    ];
+    const p1006 = await ok(s.base, s.token, 'POST', '/api/products/import/preview', {
+      rows: rows1006, importMode: 'batch', stockAction: 'opening', missingBatchPolicy: 'block',
+    });
+    assert.equal(p1006.canConfirm, true, `1005->1006 must allow confirm, got ${JSON.stringify({ categoryLimitError: p1006.categoryLimitError, summary: p1006.summary })}`);
+    assert.equal(p1006.categoryLimitError, '');
+    await ok(s.base, s.token, 'POST', '/api/products/import', {
+      rows: rows1006, importMode: 'batch', stockAction: 'opening', missingBatchPolicy: 'block',
+    });
+
+    // 2. Seed up to 9999 -> batch import 10000th succeeds
+    const cats9999 = Array.from({ length: 9999 }, (_, i) => `满额类${String(i + 1).padStart(5, '0')}`);
+    await ok(s.base, s.token, 'PUT', '/api/categories', { list: cats9999 });
+    const rows10000 = [
+      { sku: 'CAP-10000', name: '满额测试件', spec: 'A', category: '满额类10000', unit: '个', batchNo: 'B1', origInDate: '2026-12-03', bookDate: '2026-12-03', cost: 20, stock: 1, wh: 'w1' },
+    ];
+    const p10000 = await ok(s.base, s.token, 'POST', '/api/products/import/preview', {
+      rows: rows10000, importMode: 'batch', stockAction: 'opening', missingBatchPolicy: 'block',
+    });
+    assert.equal(p10000.canConfirm, true, '9999->10000 must succeed');
+    await ok(s.base, s.token, 'POST', '/api/products/import', {
+      rows: rows10000, importMode: 'batch', stockAction: 'opening', missingBatchPolicy: 'block',
+    });
+
+    // 3. 10000 -> 10001 MUST reject on both preview & commit
+    const rows10001 = [
+      { sku: 'CAP-10001', name: '超限测试件', spec: 'A', category: '满额类10001', unit: '个', batchNo: 'B1', origInDate: '2026-12-04', bookDate: '2026-12-04', cost: 20, stock: 1, wh: 'w1' },
+    ];
+    const p10001 = await ok(s.base, s.token, 'POST', '/api/products/import/preview', {
+      rows: rows10001, importMode: 'batch', stockAction: 'opening', missingBatchPolicy: 'block',
+    });
+    assert.equal(p10001.canConfirm, false, '10000->10001 preview must block');
+    assert.match(p10001.categoryLimitError, /10001.*10000/);
+    const c10001 = await reqJson(s.base, s.token, 'POST', '/api/products/import', {
+      rows: rows10001, importMode: 'batch', stockAction: 'opening', missingBatchPolicy: 'block',
+    });
+    assert.equal(c10001.status, 400);
+
+    // 4. Historical over-cap (10003 via backup restore): reusing existing category succeeds, creating 10004 blocked
+    const bk = await ok(s.base, s.token, 'GET', '/api/backup');
+    bk.settings.categories = Array.from({ length: 10003 }, (_, i) => `历史类${String(i + 1).padStart(5, '0')}`);
+    await ok(s.base, s.token, 'POST', '/api/restore', bk);
+    const reuseRows = [
+      { sku: 'CAP-HIST-OK', name: '历史复用件', spec: 'A', category: '历史类00001', unit: '个', batchNo: 'BH1', origInDate: '2026-12-05', bookDate: '2026-12-05', cost: 15, stock: 2, wh: 'w1' },
+    ];
+    const pReuse = await ok(s.base, s.token, 'POST', '/api/products/import/preview', {
+      rows: reuseRows, importMode: 'batch', stockAction: 'opening', missingBatchPolicy: 'block',
+    });
+    assert.equal(pReuse.canConfirm, true, 'historical 10003 reusing existing category must succeed');
+    await ok(s.base, s.token, 'POST', '/api/products/import', {
+      rows: reuseRows, importMode: 'batch', stockAction: 'opening', missingBatchPolicy: 'block',
+    });
+    const newOnHist = [
+      { sku: 'CAP-HIST-BAD', name: '历史超限件', spec: 'A', category: '历史类10004', unit: '个', batchNo: 'BH2', origInDate: '2026-12-05', bookDate: '2026-12-05', cost: 15, stock: 1, wh: 'w1' },
+    ];
+    const pHistBad = await ok(s.base, s.token, 'POST', '/api/products/import/preview', {
+      rows: newOnHist, importMode: 'batch', stockAction: 'opening', missingBatchPolicy: 'block',
+    });
+    assert.equal(pHistBad.canConfirm, false, 'historical 10003 creating 10004 must block');
+  } finally {
+    await s.stop();
+  }
+});
+
+test('I5 (Dot P1 #2): Demo opening AR/AP continuation GL closed loop, zero warnings/errors, zero bogus 6001/6602, idempotent', async () => {
+  const p = await startPortalDemo();
+  try {
+    const books = await ok(p.base, p.token, 'GET', '/api/accounting/books');
+    assert.equal(books.length, 1);
+    const bookId = books[0].id;
+    const rep0 = await ok(p.base, p.token, 'GET', `/api/accounting/books/${bookId}/report`);
+    const balOf = (rep, code) => rep.rows.find(r => r.subjectCode === code)?.balanceCents || 0;
+    assert.equal(rep0.trialBalanceCents, 0);
+    assert.equal(rep0.errors, 0);
+    assert.equal(balOf(rep0, '1002'), 14816000);
+    assert.equal(balOf(rep0, '1001'), 1235000);
+    assert.equal(balOf(rep0, '2203'), 0);
+    assert.equal(balOf(rep0, '1123'), 0);
+    assert.equal(balOf(rep0, '2241'), 0);
+    const revBefore = rep0.rows.find(r => r.subjectCode === '6001')?.creditCents || 0;
+    const expBefore = rep0.rows.find(r => r.subjectCode === '6602')?.debitCents || 0;
+
+    // Continue writing off remaining 1800 opening AR (demo_c2) & 1200 opening AP (demo_s2)
+    const dToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    const arRes = await ok(p.base, p.token, 'POST', '/api/party-payments', {
+      partyType: 'customer', partyId: 'demo_c2', targetType: 'opening', amount: 1800,
+      date: dToday, account: 'demo_acct_bank', method: '银行转账', note: '结清剩余期初应收',
+    });
+    assert.deepEqual(arRes.glWarnings, [], 'opening AR continuation must produce zero glWarnings');
+    assert.equal(arRes.openingRemaining, 0);
+
+    const apRes = await ok(p.base, p.token, 'POST', '/api/party-payments', {
+      partyType: 'supplier', partyId: 'demo_s2', targetType: 'opening', amount: 1200,
+      date: dToday, account: 'demo_acct_bank', method: '银行转账', note: '结清剩余期初应付',
+    });
+    assert.deepEqual(apRes.glWarnings, [], 'opening AP continuation must produce zero glWarnings');
+    assert.equal(apRes.openingRemaining, 0);
+
+    // Run GL generate & verify zero errors, zero spurious 6001/6602, exact balances
+    const gen1 = await ok(p.base, p.token, 'POST', `/api/accounting/books/${bookId}/generate`, { idempotencyKey: 'int8-gen-1' });
+    assert.deepEqual(gen1.errors, [], `GL generate errors must be empty: ${JSON.stringify(gen1.errors)}`);
+    assert.equal(gen1.created, 4, 'must create exactly 4 vouchers (2 finance + 2 opening write-offs)');
+
+    const rep1 = await ok(p.base, p.token, 'GET', `/api/accounting/books/${bookId}/report`);
+    const vs1 = await ok(p.base, p.token, 'GET', `/api/accounting/books/${bookId}/vouchers`);
+    const draftVs = vs1.filter(v => ['draft', 'approved'].includes(v.status));
+    assert.equal(draftVs.length, 4);
+    for (const v of draftVs) {
+      let cur = v;
+      if (cur.status === 'draft') {
+        cur = await ok(p.base, p.token, 'POST', `/api/accounting/vouchers/${cur.id}/actions/approve`, { version: cur.version, idempotencyKey: `int8-app-${cur.id}` });
+      }
+      await ok(p.base, p.token, 'POST', `/api/accounting/vouchers/${cur.id}/actions/post`, { version: cur.version, idempotencyKey: `int8-post-${cur.id}` });
+    }
+    const rep2 = await ok(p.base, p.token, 'GET', `/api/accounting/books/${bookId}/report`);
+    assert.equal(rep2.trialBalanceCents, 0);
+    assert.equal(rep2.errors, 0);
+    assert.equal(balOf(rep2, '1002'), 14876000, 'bank = 148160 + 1800 - 1200 = 148760');
+    assert.equal(balOf(rep2, '1001'), 1235000);
+    assert.equal(balOf(rep2, '2203'), 0);
+    assert.equal(balOf(rep2, '1123'), 0);
+    assert.equal(balOf(rep2, '2241'), 0);
+    assert.equal(rep2.rows.find(r => r.subjectCode === '6001')?.creditCents || 0, revBefore, 'must NOT create bogus 6001 revenue');
+    assert.equal(rep2.rows.find(r => r.subjectCode === '6602')?.debitCents || 0, expBefore, 'must NOT create bogus 6602 expense');
+
+    // Idempotency check
+    const gen2 = await ok(p.base, p.token, 'POST', `/api/accounting/books/${bookId}/generate`, { idempotencyKey: 'int8-gen-2' });
+    assert.equal(gen2.created, 0);
+    assert.deepEqual(gen2.errors, []);
+  } finally {
+    await p.stop();
+  }
+});
+
+test('I6 (Dot P1 #3): Demo sales & purchase contract templates generate cleanly with zero residual {{...}}', async () => {
+  const p = await startPortalDemo();
+  try {
+    const soCt = await ok(p.base, p.token, 'POST', '/api/contracts/from-documents', {
+      links: [{ kind: 'sales', id: 'demo_so_1' }], kind: '销售合同', tplId: 'demo_ctpl_1', idempotencyKey: 'int8-so-ct-1',
+    });
+    const poCt = await ok(p.base, p.token, 'POST', '/api/contracts/from-documents', {
+      links: [{ kind: 'purchase', id: 'demo_po_1' }], kind: '采购合同', tplId: 'demo_ctpl_2', idempotencyKey: 'int8-po-ct-1',
+    });
+    for (const [label, ct, checks] of [
+      ['sales', soCt, ['91000000DEMO0001X1', '91000000DEMOSELF00', '6222000000000001', '6222000099990000', soCt.no, soCt.date, '5,600.00', '伍仟陆佰元整', '收到款项后3个工作日', '示例-高精度轴承 M10']],
+      ['purchase', poCt, ['91000000DEMOSELF00', '91000000DEMOS001S1', '6222000000001001', poCt.no, poCt.date, '6,200.00', '陆仟贰佰元整', '示例-伺服驱动模块 S200']],
+    ]) {
+      assert.doesNotMatch(ct.content || '', /\{\{[^}]+\}\}/, `${label} content must have zero residual placeholders: ${ct.content}`);
+      assert.doesNotMatch(ct.contentHtml || '', /\{\{[^}]+\}\}/, `${label} contentHtml must have zero residual placeholders`);
+      for (const expected of checks) {
+        assert.ok((ct.content || '').includes(expected) || (ct.contentHtml || '').includes(expected), `${label} contract missing expected value "${expected}"`);
+      }
+    }
+  } finally {
+    await p.stop();
+  }
+});
+
+test('I7 (Dot P2 #4): Demo multi-page PDF attachments (contract + documentFiles), backup/restore, clear, formal immunity, mixed guard', async () => {
+  const p = await startPortalDemo();
+  try {
+    // 1. Both PDFs download as valid 2-page %PDF-
+    for (const url of ['/api/contracts/demo_ct_1/files/demopdf1', '/api/document-files/sales/demo_so_1/demo_docf_1']) {
+      const r = await fetch(`${p.base}${url}`, { headers: { Authorization: `Bearer ${p.token}` } });
+      assert.equal(r.status, 200, `${url} status`);
+      assert.equal(r.headers.get('content-type'), 'application/pdf');
+      const buf = Buffer.from(await r.arrayBuffer());
+      assert.equal(buf.subarray(0, 5).toString('ascii'), '%PDF-');
+      assert.ok(buf.toString('latin1').includes('/Count 2'), `${url} must be 2-page PDF`);
+    }
+
+    // 2. Demo status is clean (mixed === false) even with seeded PDFs in images table
+    const st0 = await ok(p.base, p.token, 'GET', '/api/demo/status');
+    assert.equal(st0.mixed, false, JSON.stringify(st0.mixedSummary));
+
+    // 3. Backup & restore round-trip preserves documentFiles & PDF blobs
+    const bk = await ok(p.base, p.token, 'GET', '/api/backup');
+    assert.equal(bk.data.documentFiles.length, 1);
+    assert.ok(bk.data.images.some(x => x.id === 'ct_demo_ct_1_demopdf1' && x.mime === 'application/pdf'));
+    assert.ok(bk.data.images.some(x => x.id === 'doc_demo_docf_1' && x.mime === 'application/pdf'));
+    await ok(p.base, p.token, 'POST', '/api/restore', bk);
+    const rAfter = await fetch(`${p.base}/api/document-files/sales/demo_so_1/demo_docf_1`, { headers: { Authorization: `Bearer ${p.token}` } });
+    assert.equal(rAfter.status, 200);
+
+    // 4. Formal ledger has zero demo PDFs
+    await ok(p.base, p.token, 'POST', '/api/portal/switch', { company: 'default' });
+    const formalBk = await ok(p.base, p.token, 'GET', '/api/backup');
+    assert.equal(formalBk.data.documentFiles.length, 0);
+    assert.equal(formalBk.data.images.length, 0);
+
+    // 5. Demo clear wipes PDFs cleanly
+    await ok(p.base, p.token, 'POST', '/api/portal/switch', { company: 'demo' });
+    await ok(p.base, p.token, 'POST', '/api/demo/clear', { confirm: 'CLEAR_DEMO' });
+    const clearedBk = await ok(p.base, p.token, 'GET', '/api/backup');
+    assert.equal(clearedBk.data.documentFiles.length, 0);
+    assert.equal(clearedBk.data.images.length, 0);
+  } finally {
+    await p.stop();
+  }
+});
+
+test('I8 (Dot P2 #5): Legacy Windows thin client serves /vendor/contract-vars.js & PDF assets, blocks traversal', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-client-'));
+  const port = 19950 + Math.floor(Math.random() * 40);
+  const proc = spawn(process.execPath, [
+    path.join(ROOT, 'src', 'client.js'), '--no-browser', '--port', String(port), '--config', path.join(dir, 'client.json'),
+  ], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    let okReady = false;
+    for (let i = 0; i < 80; i++) {
+      try { const r = await fetch(`${base}/local/ping`); if (r.ok) { okReady = true; break; } } catch {}
+      await sleep(100);
+    }
+    assert.ok(okReady, 'client.js failed to start');
+    const home = await fetch(`${base}/`);
+    assert.equal(home.status, 200);
+    const cv = await fetch(`${base}/vendor/contract-vars.js`);
+    assert.equal(cv.status, 200);
+    assert.match(cv.headers.get('content-type') || '', /javascript/);
+    const cvTxt = await cv.text();
+    assert.ok(cvTxt.includes('buyerTaxNo') && cvTxt.includes('sellerTaxNo'));
+    const pdfjs = await fetch(`${base}/vendor/pdf.min.js`);
+    assert.equal(pdfjs.status, 200);
+    const bad = await fetch(`${base}/vendor/../server.js`);
+    assert.equal(bad.status, 404);
+  } finally {
+    if (proc.exitCode === null) {
+      await new Promise(resolve => {
+        proc.once('exit', resolve);
+        try { proc.kill('SIGTERM'); } catch { resolve(); }
+        setTimeout(() => { try { proc.kill('SIGKILL'); } catch {} resolve(); }, 3000);
+      });
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

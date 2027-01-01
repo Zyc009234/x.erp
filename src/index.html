@@ -780,12 +780,17 @@ html.mobile .spec-sub{display:block;margin-top:2px}
 html.mobile-edition,html.mobile-edition body{max-width:100vw;overflow-x:clip}
 @media screen and (max-width:560px){.ov-status-bar{grid-template-columns:1fr;gap:5px}}
 @media screen and (max-width:560px){
- .topbar{min-width:0;flex-wrap:nowrap;height:46px;min-height:46px;padding:4px 10px;gap:6px}
+ .topbar{min-width:0;flex-wrap:wrap;height:auto;min-height:46px;padding:4px 8px;gap:4px 6px}
  .topbar #uxNotices,.topbar #uxKeyboard,.topbar .conn span,.topbar .user,.topbar .crumb small,.topbar .gsearch{display:none!important}
- .topbar #uxHelpTools{display:inline-flex!important;gap:4px}
- .topbar #uxSearchButton{display:inline-flex!important;height:30px;padding:0 8px;font-size:12px}
- .topbar .top-actions{flex-wrap:nowrap;gap:4px;margin-left:auto}
- .topbar .top-actions .select{max-width:100px;height:30px;font-size:12px;padding:0 4px}
+ .topbar .crumb{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .topbar .crumb:empty{display:none}
+ .topbar .icon-btn{width:30px;height:30px;padding:0;flex-shrink:0}
+ .topbar #uxHelpTools{display:inline-flex!important;gap:3px;flex-shrink:0;margin-left:auto}
+ .topbar #uxSearchButton{display:inline-flex!important;align-items:center;justify-content:center;height:30px;padding:0 8px;font-size:11.5px;white-space:nowrap;flex-shrink:0}
+ .topbar .top-actions{flex-wrap:wrap;gap:4px;margin-left:0;min-width:0;flex:1 1 100%;justify-content:flex-end;align-items:center}
+ .topbar .top-actions #portalCo{max-width:140px;height:28px;padding:0 6px;font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-right:auto}
+ .topbar .top-actions .icon-btn[style*="width:auto"]{width:auto!important;height:28px;padding:0 6px!important;font-size:11.5px!important;white-space:nowrap;flex-shrink:0}
+ .topbar .top-actions .select{max-width:96px;height:28px;font-size:11.5px;padding:0 4px}
  .content{padding:10px}
  .page-head{margin-bottom:8px;gap:6px}
  .page-head h1{font-size:17px}

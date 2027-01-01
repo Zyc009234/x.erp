@@ -1046,8 +1046,15 @@ function writeAll(data) {
   db.exec('DELETE FROM images');
   const ins = db.prepare('INSERT OR REPLACE INTO images (id, mime, data, updated_at) VALUES (?, ?, ?, ?)');
   for (const i of Array.isArray(data.images) ? data.images : []) {
-    if (!i || typeof i.id !== 'string' || !IMG_TYPES.includes(i.mime) || typeof i.data !== 'string') continue;
+    if (!i || typeof i.id !== 'string' || typeof i.data !== 'string') continue;
     const buf = Buffer.from(i.data, 'base64');
+    if (i.mime === 'application/pdf') {
+      if (buf.length && buf.length <= 20 * 1024 * 1024 && buf.subarray(0, 5).toString('ascii') === '%PDF-') {
+        ins.run(i.id, 'application/pdf', buf, new Date().toISOString());
+      }
+      continue;
+    }
+    if (!IMG_TYPES.includes(i.mime)) continue;
     if (buf.length && buf.length <= IMG_MAX && imgMime(buf) === i.mime) ins.run(i.id, i.mime, buf, new Date().toISOString());
   }
   if (pmReady) pmRestore(data.projectManagement);
@@ -9298,13 +9305,13 @@ function importProductsBatch(ctx, opts = {}) {
       }
     }
 
-    // Category limit check
+    // Category limit check (unified with MAX_CATEGORIES = 10000 & historical over-cap compatibility)
     const prevCats = Array.isArray(getMeta('settings', {}).categories) ? getMeta('settings', {}).categories : [];
     let categoryLimitError = '';
     if (categoriesToCreate.size > 0) {
       try {
         const merged = categoryPaths([...prevCats, ...categoriesToCreate], new Set(prevCats));
-        if (merged.length > 1000) categoryLimitError = `导入后分类总数将达 ${merged.length} 个，超出上限 1000 个（含父级）`;
+        if (merged.length > MAX_CATEGORIES) categoryLimitError = `导入后分类总数将达 ${merged.length} 个，超出上限 ${MAX_CATEGORIES} 个（含父级）`;
       } catch (e) { categoryLimitError = e.message; }
     }
 
@@ -9414,7 +9421,9 @@ function importProductsBatch(ctx, opts = {}) {
     if (categoriesToCreate.size > 0) {
       const s = getMeta('settings', {});
       const prevC = Array.isArray(s.categories) ? s.categories : [];
-      s.categories = categoryPaths([...prevC, ...categoriesToCreate], new Set(prevC));
+      const mergedCats = categoryPaths([...prevC, ...categoriesToCreate], new Set(prevC));
+      if (mergedCats.length > MAX_CATEGORIES) fail(`导入后分类总数将达 ${mergedCats.length} 个，超出上限 ${MAX_CATEGORIES} 个（含父级）`, 400);
+      s.categories = mergedCats;
       setMeta('settings', s);
     }
 
@@ -16752,7 +16761,14 @@ function readCurrentDemoBuckets() {
     }
   }
   let imageIds = [];
-  try { imageIds = db.prepare('SELECT id FROM images ORDER BY id').all().map(r => r.id); } catch {}
+  const imageHashes = {};
+  try {
+    const imgRows = db.prepare('SELECT id, mime, data FROM images ORDER BY id').all();
+    imageIds = imgRows.map(r => r.id);
+    for (const r of imgRows) {
+      imageHashes[String(r.id)] = DEMO_SEED.canonicalHash({ mime: r.mime, data: Buffer.from(r.data).toString('base64') });
+    }
+  } catch {}
   let costLayerIds = [];
   try { costLayerIds = db.prepare('SELECT id FROM cost_layers ORDER BY id').all().map(r => r.id); } catch {}
   let ecommerceCount = 0;
@@ -16761,7 +16777,7 @@ function readCurrentDemoBuckets() {
       ecommerceCount += Number(db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get()?.n || 0);
     }
   } catch {}
-  return { currentColsMap, currentPmTablesMap, imageIds, costLayerIds, ecommerceCount };
+  return { currentColsMap, currentPmTablesMap, imageIds, imageHashes, costLayerIds, ecommerceCount };
 }
 function demoLedgerSummary() {
   const dl = getMeta('demoLedger', null);
@@ -16799,6 +16815,7 @@ function applyDemoLedgerSeed(ctx = null, opts = {}) {
       colsMap: snap.currentColsMap,
       pmTablesMap: snap.currentPmTablesMap,
       costLayerIds: snap.costLayerIds,
+      imageHashes: snap.imageHashes,
     });
     const prev = getMeta('demoLedger', null) || {};
     const nowIso = new Date().toISOString();
@@ -16826,6 +16843,7 @@ function finalizePendingDemoManifest() {
     colsMap: snap.currentColsMap,
     pmTablesMap: snap.currentPmTablesMap,
     costLayerIds: snap.costLayerIds,
+    imageHashes: snap.imageHashes,
   });
   setMeta('demoLedger', {
     ...dl,
@@ -32163,6 +32181,7 @@ route('GET', '/api/demo/status', () => {
     currentColsMap: snap.currentColsMap,
     currentPmTablesMap: snap.currentPmTablesMap,
     imageIds: snap.imageIds,
+    imageHashes: snap.imageHashes,
     ecommerceCount: snap.ecommerceCount,
   });
   return {
@@ -32195,6 +32214,7 @@ route('POST', '/api/demo/clear', async ctx => {
     currentColsMap: snap.currentColsMap,
     currentPmTablesMap: snap.currentPmTablesMap,
     imageIds: snap.imageIds,
+    imageHashes: snap.imageHashes,
     ecommerceCount: snap.ecommerceCount,
   });
   if (insp.mixed) {
