@@ -280,3 +280,150 @@ test('Ordinary supplier payment leaves only freight payable, survives restore, c
   assert.equal((await data()).partyPayments.length,1);
   assert.equal((await data()).finance.reduce((s,f)=>s+f.amount,0),106);
 });
+
+test('Parcel quotes, station undo and actual receipt use one freight source',async t=>{
+  const {h,post,data,po,carrier,date}=await setup(t,false,0);
+  await h.ok('PUT','/api/inbound-parcels/config',{enabled:true,supplierShipmentEnabled:true});
+  const st=await post('inbound-parcels/stations',{name:'A'});
+  const route=await post('inbound-parcels/routes',{name:'A',stationIds:[st.id]});
+  const leg={reference:'START',amount:'6',currency:'CNY',payee:'supplier'};
+  const p=await post('inbound-parcels',{trackingNo:'A123',routeId:route.id,purchaseOrderId:po.id,leg});
+  const url='inbound-parcels/'+p.id;
+  const step={stationId:st.id,receiver:'A',leg:{...leg,reference:'STOP',amount:''}};
+  await post(url+'/confirm',step);
+  const fees=async()=>(await data()).parcelFees;
+  assert.equal((await fees()).length,2);
+  assert.equal((await data()).finance.length,0);
+  assert.equal((await data()).stockDocs.length,0);
+  await post(url+'/undo-step',{reason:'test'});
+  assert.equal((await fees()).length,1);
+  await post(url+'/confirm',{...step,leg:{...step.leg,amount:'0'}});
+  const legs=await fees();
+  const body={date,items:[{lineIndex:0,qty:4}],legs,confirmLegs:true,receiptFreight:{pending:true}};
+  const path='orders/purchase/'+po.id+'/receive';
+  const {doc}=await post(path,body);
+  assert.equal((await data()).purchases[0].receiptFreightState,"pending");
+  assert.equal((await data()).purchases[0].supplierFreightDueCents,600);
+  assert.ok((await fees()).every(x=>x.posted));
+  assert.equal((await h.admin('POST','/api/'+path,body)).status,409);
+  assert.equal((await data()).stockDocs.length,1);
+  await post('restore',await h.ok('GET','/api/backup'));
+  assert.ok((await fees()).every(x=>x.posted));
+});
+
+test('Shared transit charge, edit, group reversal and repost only to explicitly selected receipts',async t=>{
+  const {h,post,data,po,carrier,date,product,receive}=await setup(t);
+  await h.ok('PUT','/api/inbound-parcels/config',{enabled:true,supplierShipmentEnabled:true});
+  await post('inbound-parcels/stations',{name:'A'});
+  const leg={reference:'TRANSIT',amount:'',currency:'CNY',payee:'carrier'};
+  const p=await post('inbound-parcels',{trackingNo:'ABC1',purchaseOrderId:po.id,leg});
+  const read=async()=>(await data()).parcelFees[0];
+  const update=async amount=>h.ok('PUT','/api/inbound-parcels/'+p.id,{legEdits:[{...await read(),amount}]});
+  await update('1.01');
+  const other=await post('orders/purchase',{date,partyId:po.supplierId,items:[{productId:product.id,unit:'件',qty:2,price:10}]});
+  const a=await receive(4),b=await post('orders/purchase/'+other.id+'/receive',{date,items:[{lineIndex:0,qty:2}]});
+  const body={date,receiptIds:[a.doc.id,b.doc.id],confirmLegs:true,legs:[{...await read(),carrierId:carrier.id}]};
+  const path='receipt-freight/legs';
+  assert.equal((await h.admin('POST','/api/'+path,{...body,receiptIds:[b.doc.id]})).status,409);
+  await post(path,body);
+  const rows=await h.ok('GET','/api/landed-cost-adjustments');
+  assert.deepEqual(rows.map(r=>r.delta).sort(),[0.34,0.67]);
+  assert.equal((await data()).finance.length,0);
+  assert.equal((await h.admin('POST','/api/'+path,body)).status,409);
+  await post('landed-cost-adjustments/'+rows[0].id+'/void',{date});
+  assert.equal((await read()).posted,false);
+  await update('2.01');
+  assert.equal((await h.admin('POST','/api/'+path,body)).status,409);
+  await post(path,{...body,legs:[{...await read(),carrierId:carrier.id}]});
+  assert.equal((await read()).posted,true);
+});
+
+test('15 waybills, measurements, one consolidation and freight payment',async t=>{
+  const {h,post,data,po,carrier,date,receive}=await setup(t,false,0);
+  await h.ok('PUT','/api/inbound-parcels/config',{enabled:true,supplierShipmentEnabled:true});
+  await post('inbound-parcels/stations',{name:'A'});
+  const parcelIds=[];
+  for(let i=0;i<15;i++){
+    const p=await post('inbound-parcels',{trackingNo:'PACK'+i,purchaseOrderId:po.id,boxes:[
+      {length:30,width:40,height:20,kg:5},{length:10,width:40,height:20,kg:2}]});
+    parcelIds.push(p.id);
+    assert.equal(p.totalPieces,2);
+    if(!i){
+      const box=await post('inbound-parcels/'+p.id+'/measure',{boxId:p.boxes[0].id,length:31,width:40,height:20,kg:6});
+      assert.equal(box.original.length,30);
+      assert.equal(box.checks[0].length,31);
+    }
+  }
+  const c=await post('inbound-parcels/consolidations',{parcelIds,masterTrackingNo:'MASTER'});
+  const path='inbound-parcels/consolidations/'+c.id;
+  await post(path+'/freight',{mode:'Air',price:'2',basis:'kg',leg:{payee:'carrier',amount:'212',currency:'CNY',reference:'AIR1'},carrierId:carrier.id});
+  const leg=(await data()).parcelFees[0];
+  assert.equal(leg.batchId,c.id);
+  assert.equal((await data()).finance.length,0);
+  assert.equal((await h.admin('POST','/api/'+path+'/split',{parcelIds:[parcelIds[0]]})).status,409);
+  const {doc}=await receive(4);
+  await post('receipt-freight/legs',{date,receiptIds:[doc.id],legs:[leg],confirmLegs:true});
+  const [adj]=await h.ok('GET','/api/landed-cost-adjustments');
+  assert.equal(adj.inventoryDelta,212);
+  await post('receipt-freight/'+adj.id+'/settle',{date,account:(await data()).accounts[0].id,action:'pay'});
+  assert.equal((await data()).finance[0].freightSettlement.batchId,c.id);
+  assert.equal((await data()).finance[0].amount,212);
+});
+test('Supplier document versions are independent of purchase prices',async t=>{
+  const {h,post,data,po,date}=await setup(t);
+  const path='document-files/suppliers/'+po.supplierId;
+  for(let i=0;i<2;i++)await post(path,{idempotencyKey:crypto.randomUUID(),quote:{date,title:'V'+i},files:[{name:'offer.pdf',data:'data:application/pdf;base64,JVBERi0xLjQK'}]});
+  await post('restore',await h.ok('GET','/api/backup'));
+  const {files}=await h.ok('GET','/api/'+path);
+  assert.equal(files.length,2);
+  assert.equal((await data()).purchases[0].items[0].price,10);
+  await h.ok('DELETE','/api/'+path+'/'+files[0].id);
+  assert.equal((await h.ok('GET','/api/'+path)).files.length,1);
+});
+
+test('Route correction propagates, wrong row retained, confirmed route locked',async t=>{
+  const {h,post,data,po,date}=await setup(t);
+  await h.ok('PUT','/api/inbound-parcels/config',{enabled:true,supplierShipmentEnabled:true});
+  const st=async name=>post('inbound-parcels/stations',{name});
+  const route=async name=>post('inbound-parcels/routes',{name,stationIds:[(await st(name)).id]});
+  const a=await route('A'),b=await route('B');
+  const packages=['A1','A2'].map(trackingNo=>({trackingNo,routeId:a.id,pieces:1}));
+  const s=await post('supplier-shipments',{purchaseOrderId:po.id,shipDate:date,items:[{poLineIndex:0,shippedQty:4}],packages});
+  const path='/api/supplier-shipments/'+s.id;
+  packages[0].routeId=b.id;
+  packages[1].voidRow=s.parcelIds[1];
+  await h.ok('PUT',path,{packages});
+  const parcels=(await data()).inboundParcels;
+  const p=parcels.find(p=>p.id===s.parcelIds[0]);
+  assert.equal(p.routeId,b.id);
+  assert.equal(parcels.find(p=>p.id===s.parcelIds[1]).status,'已撤回');
+  await post('inbound-parcels/'+p.id+'/confirm',{stationId:p.routeSteps[0].stationId,receiver:'A'});
+  assert.equal((await h.admin('PUT',path,{packages:[{...packages[0],routeId:a.id}]})).status,409);
+});
+
+for(const basis of ['kg','cbm','pcs','amount'])test('Consolidation split and multi-order allocation by '+basis,async t=>{
+  const {h,post,data,po,carrier,date,receive,product}=await setup(t,false,0);
+  await h.ok('PUT','/api/inbound-parcels/config',{enabled:true,supplierShipmentEnabled:true});
+  await post('inbound-parcels/stations',{name:'A'});
+  const other=await post('orders/purchase',{date,partyId:po.supplierId,items:[{productId:product.id,unit:'件',qty:2,price:10}]});
+  const parcelIds=[];
+  for(const [i,o] of [po,other].entries()){
+    const boxes=[{length:10*(i+1),width:20,height:30,kg:2-i,fee:1}];
+    const body={purchaseOrderId:o.id,trackingNo:'TRACK'+i,boxes,leg:{reference:'BOX'+i,payee:'supplier',amount:'1',currency:'CNY'}};
+    assert.equal((await h.admin('POST','/api/inbound-parcels',body)).status,400);
+    body.leg.amount='';
+    parcelIds.push((await post('inbound-parcels',body)).id);
+  }
+  const c=await post('inbound-parcels/consolidations',{parcelIds,masterTrackingNo:'M'});
+  const path='inbound-parcels/consolidations/'+c.id;
+  await post(path+'/split',{parcelIds:parcelIds.slice(1)});
+  await post(path+'/add-parcels',{parcelIds:parcelIds.slice(1)});
+  await post(path+'/freight',{price:'2',basis,leg:{payee:'carrier',amount:'1.01',currency:'CNY',reference:'BATCH'},carrierId:carrier.id});
+  const leg=(await data()).parcelFees.find(f=>f.batchId===c.id);
+  const a=await receive(1),b=await receive(3);
+  const d=await post('orders/purchase/'+other.id+'/receive',{date,items:[{lineIndex:0,qty:2}]});
+  await post('receipt-freight/legs',{date,receiptIds:[a.doc.id,b.doc.id,d.doc.id],legs:[leg],confirmLegs:true});
+  const rows=await h.ok('GET','/api/landed-cost-adjustments');
+  assert.equal(rows.reduce((n,r)=>n+r.receiptFreight.shareOriginalCents,0),101);
+  assert.equal(rows.find(r=>r.purchaseId===other.id).receiptFreight.shareOriginalCents,{kg:34,cbm:67,pcs:50,amount:34}[basis]);
+});

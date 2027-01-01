@@ -908,6 +908,7 @@ function buildDemoDataset({ includeReceiptFreight = false, todayStr, adminUserId
       linkedItems: [{ productId: 'demo_p3', sku: 'DEMO-H0001', name: '示例-工业润滑脂 5kg', unit: '桶', expectedQty: 12, poLineIndex: 0 }],
       destAddress: '示例市高新区科技一路10号主仓',
       itemSummary: '示例-工业润滑脂 5kg×12桶',
+      boxes:[1,2].map(seq=>({id:'demo_box_'+seq,seq,original:{length:40,width:30,height:20,cbm:0.024,kg:5},checks:[]})),
       totalPieces: 2, routeId: 'demo_prt_1', routeName: '示例-中转至主仓双站路线',
       routeSteps: [
         {
@@ -1595,6 +1596,7 @@ function buildDemoDataset({ includeReceiptFreight = false, todayStr, adminUserId
       shipBills,
       parcelStations,
       parcelRoutes,
+      parcelFees:[{id:'demo_ip_1:-1',parcelId:'demo_ip_1',index:-1,revision:'demo-leg',reference:'DEMO-LEG-01',amount:'12.50',currency:'CNY',payee:'supplier'}],
       inboundParcels,
       parcelConsolidations,
       supplierShipments,

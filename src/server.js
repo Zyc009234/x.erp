@@ -306,7 +306,7 @@ function attendancePayrollGuard(old,next) {
 function audit(ctx, action, detail = '') { S.audit.run(new Date().toISOString(), ctx.user ? ctx.user.name : '-', action, String(detail).slice(0, 300), ctx.ip || ''); }
 
 /* ================= 业务常量 ================= */
-const COLS = ['documentFiles','priceRules','kits','contractConfirmations','orderDrafts', 'quotations', 'bankStatements', 'exchanges', 'productFields', 'returnReasons', 'gapRequests', 'demandUnits', 'purchaseRequests', 'purchaseRequestLinks', 'planReceiptLinks', 'purchaseBatches', 'landedCostAdjustments', 'glBooks', 'glSubjects', 'glPeriods', 'glVouchers', 'glEvents', 'glMappings', 'products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'scrapRecords', 'finance', 'warehouses', 'warehouseBins', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'grainVehicles', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'contractTpls', 'attendance', 'leaves', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'repairIntakeEntries', 'repairIntakes', 'productionOrders', 'productionRequests', 'outsourceOrders', 'mesWorkOrders', 'mesReports', 'schedules', 'todos', 'priceMonitors', 'adminSeals', 'adminSealLogs', 'adminVehicles', 'adminVehicleLogs', 'parcelStations', 'parcelRoutes', 'inboundParcels', 'parcelConsolidations', 'supplierShipments'];
+const COLS = ['parcelFees','documentFiles','priceRules','kits','contractConfirmations','orderDrafts', 'quotations', 'bankStatements', 'exchanges', 'productFields', 'returnReasons', 'gapRequests', 'demandUnits', 'purchaseRequests', 'purchaseRequestLinks', 'planReceiptLinks', 'purchaseBatches', 'landedCostAdjustments', 'glBooks', 'glSubjects', 'glPeriods', 'glVouchers', 'glEvents', 'glMappings', 'products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'scrapRecords', 'finance', 'warehouses', 'warehouseBins', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'grainVehicles', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'contractTpls', 'attendance', 'leaves', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'repairIntakeEntries', 'repairIntakes', 'productionOrders', 'productionRequests', 'outsourceOrders', 'mesWorkOrders', 'mesReports', 'schedules', 'todos', 'priceMonitors', 'adminSeals', 'adminSealLogs', 'adminVehicles', 'adminVehicleLogs', 'parcelStations', 'parcelRoutes', 'inboundParcels', 'parcelConsolidations', 'supplierShipments'];
 const DATED = ['sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'transferDocs', 'shipments', 'shipBills', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'deliveries', 'invoices', 'grainDocs', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'attendance', 'payrolls', 'fixedAssets', 'engJobs', 'farmLogs', 'repairOrders', 'productionOrders', 'outsourceOrders', 'landedCostAdjustments'];
 const CATS = ['电子产品', '办公用品', '家居用品', '食品饮料'];
 const MAX_CATEGORIES = 10000;
@@ -1048,6 +1048,9 @@ function writeAll(data) {
   for (const i of Array.isArray(data.images) ? data.images : []) {
     if (!i || typeof i.id !== 'string' || typeof i.data !== 'string') continue;
     const buf = Buffer.from(i.data, 'base64');
+    if(i.id.startsWith('doc_')&&buf.length<=2*1024*1024&&excelMime(buf)&&excelMime(buf)===i.mime){
+      ins.run(i.id,i.mime,buf,new Date().toISOString());continue;
+    }
     if (i.mime === 'application/pdf') {
       if (buf.length && buf.length <= 20 * 1024 * 1024 && buf.subarray(0, 5).toString('ascii') === '%PDF-') {
         ins.run(i.id, 'application/pdf', buf, new Date().toISOString());
@@ -11245,11 +11248,12 @@ function visibleData(ctx) {
     const confirmed = new Set(adjustments
       .filter(a=>a.receiptFreight && !a.isReversal && !a.reversedById)
       .map(a=>a.receiptFreight.receiptId));
+    const finalConfirmed=new Set(adjustments.filter(a=>a.receiptFreight&&!a.receiptFreight.leg&&!a.isReversal&&!a.reversedById).map(a=>a.receiptFreight.receiptId));
     const states = new Map();
     const tracked = new Set(adjustments.map(a=>a.receiptFreight?.receiptId).filter(Boolean));
     for (const d of data.stockDocs) {
       if (!['正常','待审核'].includes(d.status) || d.dir !== 'in') continue;
-      const state = confirmed.has(d.id) ? 'confirmed' : (d.freightPending || tracked.has(d.id)) ? 'pending' : '';
+      const state = d.freightPending&&!finalConfirmed.has(d.id)?'pending':confirmed.has(d.id) ? 'confirmed' : (d.freightPending || tracked.has(d.id)) ? 'pending' : '';
       if (state) d.receiptFreightState=state;
       if (state && states.get(d.srcOrderId)!=='pending') states.set(d.srcOrderId,state);
     }
@@ -11451,6 +11455,9 @@ function visibleData(ctx) {
     data.supplierShipments = data.supplierShipments.map(s => inboundParcels.projectShipmentForClient(s, visPoById.get(s.purchaseOrderId)));
     data.poShipmentMetrics = inboundParcels.buildPoShipmentMetricsMap(data.purchases);
   }
+  data.parcelFees=visibleLegs(data,ctx);
+  const pendingLegs=new Set(data.parcelFees.filter(r=>!r.posted&&r.payee!=='included').flatMap(r=>r.poIds||[r.poId]));
+  for(const o of data.purchases)if(pendingLegs.has(o.id))o.receiptFreightState='pending';
   return data;
 }
 
@@ -13164,8 +13171,8 @@ function restore(ctx) {
     fail('备份 schemaVersion 格式不正确，禁止恢复', 400);
   }
   const schemaVer = b.schemaVersion != null ? Number(b.schemaVersion) : 1;
-  const LEGACY_OPT_COLS = new Set(['landedCostAdjustments', 'repairIntakeEntries', 'repairIntakes', 'parcelStations', 'parcelRoutes', 'inboundParcels', 'parcelConsolidations', 'supplierShipments']);
-  for (const c of ['repairIntakeEntries', 'repairIntakes', 'parcelStations', 'parcelRoutes', 'inboundParcels', 'parcelConsolidations', 'supplierShipments']) if (src[c] === undefined) src[c] = [];
+  const LEGACY_OPT_COLS = new Set(['parcelFees','landedCostAdjustments', 'repairIntakeEntries', 'repairIntakes', 'parcelStations', 'parcelRoutes', 'inboundParcels', 'parcelConsolidations', 'supplierShipments']);
+  for (const c of ['parcelFees','repairIntakeEntries', 'repairIntakes', 'parcelStations', 'parcelRoutes', 'inboundParcels', 'parcelConsolidations', 'supplierShipments']) if (src[c] === undefined) src[c] = [];
   const CORE_LEGACY_COLS = ['products', 'sales', 'purchases', 'stockDocs', 'stockLogs', 'customers', 'suppliers', 'finance', 'warehouses'];
   const required = schemaVer >= 2
     ? COLS
@@ -23626,6 +23633,7 @@ function receivePurchaseOrder(ctx, poId) {
     }
     const finalPo = get('purchases', po.id);
     const arrival = purchaseArrivalSummary(finalPo);
+    postLegs(ctx,b,doc?[doc.id]:[],docDate);
     audit(ctx, '采购到货核销', `${finalPo.no} · 种类 ${arrival.arrivedKinds}/${arrival.totalKinds} (${arrival.kindArrivalPct}%) · 数量 ${arrival.qtyArrivalPct}%${doc ? ' · 入库单 ' + doc.no : ''}`);
     return { order: maskOrder(ctx, 'purchase', finalPo), doc: doc ? maskStockDoc(ctx, doc) : null, arrival };
   };
@@ -24943,7 +24951,16 @@ route('GET', '/api/invoices/pending', ctx => {
   }
   return { items: out.sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))) };
 }, { perm: ctx => ctx.perms.has('finance') ? 'finance' : 'sales' });
-function parseDocFileUpload(body, maxBytes=AGRI.documentLimits('invoices').maxFileBytes) {
+function excelMime(buf){
+  const sig=buf.subarray(0,8).toString('hex');
+  return sig.startsWith('504b0304')?'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':sig==='d0cf11e0a1b11ae1'?'application/vnd.ms-excel':'';
+}
+function parseDocFileUpload(body, maxBytes=AGRI.documentLimits('invoices').maxFileBytes,quote=false) {
+  if(quote&&/\.xlsx?$/i.test(body.name)){
+    const buf=Buffer.from(String(body.data).split(',')[1]||'','base64'),mime=excelMime(buf);
+    if(!mime||buf.length>maxBytes)fail('无法读取附件');
+    return {buf,mime,name:str(body.name,100)};
+  }
   const raw = String((body || {}).data || '');
   const m = /^data:(image\/[a-z+]+|application\/pdf);base64,([A-Za-z0-9+/=]+)$/.exec(raw) || fail('只支持上传 JPG、PNG、WebP 图片或 PDF 文件');
   const buf = Buffer.from(m[2], 'base64');
@@ -31063,7 +31080,7 @@ function settleReceiptFreight(ctx, rec, b) {
     const f={id:index?uid():id,type:refund?'income':'expense',date:b.date,category:refund?'采购运费退款':'采购运费付款',
       ref:rec.no,account:account.id,method:account.kind,storeId:x.storeId,operator:ctx.user.name,
       amount:cents/100,currency:fee.currency,exchangeRate:fee.rate,customExchangeRate:true,baseCents:x.base,
-      note:[fee.carrierName,fee.reference,b.transferId && str(b.note,160),b.transferId].filter(Boolean).join(' · '),freightSettlement:{groupId:fee.groupId,carrierId:fee.carrierId,payee:fee.payee,
+      note:[fee.carrierName,fee.reference,b.transferId && str(b.note,160),b.transferId].filter(Boolean).join(' · '),freightSettlement:{batchId:fee.leg?.batchId,groupId:fee.groupId,carrierId:fee.carrierId,payee:fee.payee,
         operationId:id,phpCents:fee.phpTotalCents==null?null:x.php,refundOf:rec.paymentId||'',adjustmentIds:x.ids}};
     put('finance',f);
     payments.push(f.id);
@@ -31123,10 +31140,123 @@ route('POST','/api/party-payments/with-freight',ctx=>{
 route('POST','/api/receipt-freight/:id/settle',ctx=>tx(()=>settleReceiptFreight(ctx,
   get('landedCostAdjustments',ctx.params.id)||fail('调整单不存在',404),ctx.body||{})),{perm:'purchase'});
 // Split once across all receipt lines, then post each receipt in the same transaction.
-function postReceiptFreight(ctx, b) {
+// Quotes only. The receipt adjustment remains the sole posting and settlement source.
+function batchFee(c){return get('parcelFees',c.id+':-1');}
+function checkBatch(c){
+  const r=batchFee(c);
+  if(r&&!r.cancelled)fail('请先撤销批次费用',409);
+}
+function lockedLeg(p){
+  return activeLegPostings().some(a=>[p.id,p.consolidationId].filter(Boolean).includes(a.receiptFreight.leg?.parcelId));
+}
+route('POST','/api/inbound-parcels/consolidations/:id/freight',ctx=>tx(()=>{
+  const c=get('parcelConsolidations',ctx.params.id),b=ctx.body;
+  if(!c?.parcelIds.length||!getMeta('settings',{}).inboundParcelConfig?.enabled||!seesCost(ctx.perms))fail('请核对站点');
+  const members=c.parcelIds.map(id=>get('inboundParcels',id));
+  for(const p of members){
+    const o=get('purchases',p?.purchaseOrderId);
+    if(!o||p.status==='已撤回')fail('请核对入库批次');
+    assertStoreAllowed(ctx,o.storeId||o.wh,'采购单');
+  }
+  if(b.purchaseBatchId&&(!get('purchaseBatches',b.purchaseBatchId)||members.some(p=>get('purchases',p.purchaseOrderId).batchId!==b.purchaseBatchId)))fail('请核对入库批次');
+  if(!['kg','cbm','pcs','amount'].includes(b.basis)||b.price!==''&&!/^\d{1,8}(\.\d{1,6})?$/.test(b.price))fail('请核对箱规');
+  if(!b.leg)fail('请核对箱规');
+  if(!b.leg.cancelled&&b.leg.payee==='supplier'&&new Set(members.map(p=>get('purchases',p.purchaseOrderId).supplierId)).size>1)fail('供应商运费只能分摊至同一供应商的采购单');
+  if(activeLegPostings().some(a=>a.receiptFreight.leg?.parcelId===c.id))fail('请先冲销运费',409);
+  registerLeg(ctx,c,-1,{...b.leg,batchId:c.id,price:b.price,basis:b.basis,carrierId:str(b.carrierId,64)});
+  c.purchaseBatchId=str(b.purchaseBatchId,64);
+  c.mode=str(b.mode,60);
+  c.billingNote=str(b.billingNote,240);
+  put('parcelConsolidations',c);
+  return {ok:true};
+}),{perm:'purchase'});
+function activeLegPostings(){
+  return list('landedCostAdjustments').filter(a=>a.receiptFreight&&!a.isReversal&&!a.reversedById);
+}
+function registerLeg(ctx,p,index,b,undo=false){
+  const key=p.id+':'+index;
+  const old=get('parcelFees',key);
+  if(!b && !(undo&&old&&!old.cancelled))return;
+  if(!undo && (!ctx.perms.has('purchase')||!seesCost(ctx.perms)))fail('需要采购和成本权限',403);
+  if(!undo && (b.revision||'')!==(old?.cancelled?'':old?.revision||''))fail('请刷新后核对',409);
+  if(!undo&&!b.batchId&&old&&!old.cancelled&&!b.cancelled&&['reference','amount','currency','payee'].every(k=>old[k]===b[k]))return;
+  const postings=activeLegPostings();
+  if(postings.some(a=>a.receiptFreight.leg?.id===key))fail('请先冲销运费',409);
+  const step=p.routeSteps?.[index];
+  if(!Number.isInteger(index)||index< -1)fail('请核对站点');
+  if(!undo && index!==-1 && (!step||step.status!=='confirmed'))fail('请核对站点');
+  if(!undo&&p.status==='已撤回')fail('请核对站点');
+  const row={id:key,parcelId:p.id,index,stationId:step?.stationId||'',station:step?.stationName||'',
+    revision:uid(),operator:ctx.user.name,at:new Date().toISOString(),cancelled:undo||b.cancelled===true};
+  if(!row.cancelled){
+    const reference=str(b.reference,100).trim(),currency=b.currency,amount=String(b.amount??'');
+    if(!reference||reference!==b.reference||!['CNY',FX.sales(fxSettings())].includes(currency)||
+       (amount!==''&&!/^\d{1,10}(?:\.\d{1,2})?$/.test(amount)))fail('请填写唯一物流账单行号、分摊方式及原币金额（最多两位小数）');
+    if(list('parcelFees').some(x=>!x.cancelled&&x.id!==key&&x.reference===reference)||
+       postings.some(a=>a.receiptFreight.reference===reference))fail('该账单行已登记',409);
+    if(!['supplier','carrier','included'].includes(b.payee))fail('请选择费用性质');
+    if(b.payee==='supplier'&&currency!=='CNY')fail('供应商运费须使用采购核算币种 CNY');
+    if(index===-1&&p.boxes&&Array.isArray(b.boxFees)&&b.boxFees.length===p.boxes.length){
+      if(b.boxFees.some(x=>!/^\d{1,8}(\.\d{1,2})?$/.test(x))||b.boxFees.reduce((n,x)=>n+gap.money.cents(x),0)!==gap.money.cents(amount))fail('请核对箱规');
+      row.boxFees=b.boxFees;
+    }
+    if(old?.boxFees&&!old.cancelled){
+      if(old.amount!==amount)fail('逐箱运费与整票运费不可重复');
+      row.boxFees=old.boxFees;
+    }
+    if(b.batchId===p.id&&p.parcelIds)Object.assign(row,{batchId:p.id,basis:b.basis,price:b.price,carrierId:b.carrierId});
+    Object.assign(row,{reference,currency,amount,payee:b.payee});
+  }
+  const history=old?.history||[];
+  if(old){delete old.history;history.push(old);}
+  put('parcelFees',{...row,history});
+  audit(ctx,'逐站运费',key+' '+(row.reference||'-'));
+}
+function visibleLegs(data,ctx){
+  if(!ctx.perms.has('purchase')||!seesCost(ctx.perms))return [];
+  if(!data.inboundParcels?.length)return [];
+  const parcels=new Map((data.inboundParcels||[]).map(p=>[p.id,p]));
+  const orders=new Set(data.purchases.map(o=>o.id)),posts=activeLegPostings();
+  return list('parcelFees').flatMap(({history,...r})=>{
+    const batch=r.batchId&&data.parcelConsolidations.find(c=>c.id===r.batchId);
+    const ids=batch?.parcelIds.map(id=>parcels.get(id)?.purchaseOrderId);
+    if(ids?.some(id=>!orders.has(id)))return [];
+    const p=batch?{id:batch.id,trackingNo:batch.masterTrackingNo||batch.code,purchaseOrderId:ids[0]}:parcels.get(r.parcelId);
+    if(!p||p.status==='已撤回'||r.cancelled||(p.purchaseOrderId&&!orders.has(p.purchaseOrderId)))return [];
+    const posted=posts.filter(a=>a.receiptFreight.leg?.id===r.id);
+    const settlement=posted[0]?.receiptFreight;
+    const carrierName=settlement?.carrierName||get('suppliers',r.carrierId)?.name||'';
+    return [{...r,carrierName,rate:settlement?.rate,paid:!!posted[0]?.paymentId,poIds:ids,poId:p.purchaseOrderId,tracking:p.trackingNo||p.waybillNo||p.id,
+      shipment:get('supplierShipments',p.supplierShipmentId)?.no||'',posted:posted.length>0,
+      receipts:posted.filter(a=>orders.has(a.purchaseId)).map(a=>a.lines?.[0]?.receiptDocNo)}];
+  });
+}
+function postLegs(ctx,b,receiptIds,date){
+  if(!b.legs?.length)return;
+  if(!Array.isArray(b.legs)||!Array.isArray(receiptIds)||!receiptIds.length||b.confirmLegs!==true)fail('请核对入库批次',409);
+  for(const x of b.legs){
+    const r=get('parcelFees',x.id),batch=r?.batchId&&get('parcelConsolidations',r.batchId);
+    const members=batch?.parcelIds.map(id=>get('inboundParcels',id));
+    const p=batch?{id:batch.id,purchaseOrderId:members[0]?.purchaseOrderId,trackingNo:batch.masterTrackingNo||batch.code}:r&&get('inboundParcels',r.parcelId);
+    if(batch){
+      const ids=new Set(members.map(m=>m.purchaseOrderId));
+      if(receiptIds.some(id=>!ids.has(get('stockDocs',id)?.srcOrderId))||Array.from(ids).some(id=>!receiptIds.some(d=>get('stockDocs',d)?.srcOrderId===id)))fail('请核对入库批次');
+    }
+    if(!ctx.perms.has('purchase')||!p||p.status==='已撤回'||r.cancelled||r.revision!==x.revision||!p.purchaseOrderId||r.amount===''||r.payee==='included'||
+       !receiptIds.some(id=>get('stockDocs',id)?.srcOrderId===p.purchaseOrderId))fail('请核对入库批次',409);
+    const po=get('purchases',p.purchaseOrderId);
+    const leg={batchId:r.batchId,basis:r.basis,id:r.id,revision:r.revision,parcelId:p.id,tracking:p.trackingNo||p.waybillNo,
+      shipmentId:p.supplierShipmentId,station:r.station,stationId:r.stationId,poId:po.id};
+    postReceiptFreight(ctx,{receiptIds,date,method:r.basis==='amount'?'amount':'qty',currency:r.currency,amount:r.amount,
+      reference:r.reference,payee:r.payee,carrierId:r.payee==='supplier'?po.supplierId:r.carrierId||x.carrierId,
+      rate:x.rate,settlement:'due',taxPolicy:'noDeduction',amountMode:'additional'},leg);
+  }
+}
+function postReceiptFreight(ctx, b, leg=null) {
   if (!seesCost(ctx.perms)) fail('需要成本权限',403);
   const {receiptIds, method, currency, amount} = b;
   const reference = str(b.reference,100).trim();
+  if(!leg&&list('parcelFees').some(r=>!r.cancelled&&r.reference===reference))fail('该账单行已登记',409);
   if (typeof b.reference !== 'string' || b.reference.trim().length>100 || !reference || typeof amount !== 'string' && typeof amount !== 'number' || typeof currency !== 'string' || !['qty','amount'].includes(method) ||
       !/^\d{1,10}(?:\.\d{1,2})?$/.test(String(amount))) fail('请填写唯一物流账单行号、分摊方式及原币金额（最多两位小数）');
   if (!Array.isArray(receiptIds) || !receiptIds.length || new Set(receiptIds).size !== receiptIds.length) fail('请选择不重复的入库单');
@@ -31166,7 +31296,26 @@ function postReceiptFreight(ctx, b) {
     if (!weights.some(Boolean)) fail('无分摊基数');
     return {d,po,weights};
   });
-  const parts = gap.money.split(totalCents,rows.flatMap(r=>r.weights));
+  let parts;
+  if(leg?.batchId&&leg.basis!=='amount'){
+    const members=get('parcelConsolidations',leg.batchId).parcelIds.map(id=>get('inboundParcels',id));
+    const pos=[...new Set(rows.map(r=>r.po.id))];
+    const weights=pos.map(id=>members.filter(p=>p.purchaseOrderId===id).reduce((n,p)=>{
+      if(leg.basis==='pcs')return n+p.totalPieces;
+      if(!p.boxes?.length)fail('请核对箱规');
+      return n+p.boxes.reduce((a,b)=>a+Math.round((b.checks.at(-1)||b.original)[leg.basis]*1e6),0);
+    },0));
+    if(weights.some(w=>!Number.isSafeInteger(w)||w<=0))fail('请核对箱规');
+    leg.weights=weights;
+    const shares=new Map();
+    gap.money.split(totalCents,weights).forEach((n,i)=>{
+      const receipts=rows.filter(r=>r.po.id===pos[i]);
+      const split=gap.money.split(n,receipts.flatMap(r=>r.weights));
+      let start=0;
+      for(const r of receipts){shares.set(r.d.id,split.slice(start,start+r.weights.length));start+=r.weights.length;}
+    });
+    parts=rows.flatMap(r=>shares.get(r.d.id));
+  }else parts=gap.money.split(totalCents,rows.flatMap(r=>r.weights));
   const groupId = uid();
   // Base shares remain authoritative for settlement and PHP book rounding.
   const originalParts=gap.money.split(originalCents,parts);
@@ -31179,7 +31328,7 @@ function postReceiptFreight(ctx, b) {
     const current = get('purchases',po.id);
     const phpCents=phpParts?phpParts.slice(offset-weights.length,offset).reduce((a,b)=>a+b,0):null;
     return postLandedAdjustment(ctx,{purchaseId:po.id,date:b.date,poVersion:current.lcaVersion||0,
-      actualFreight:cents/100}, {groupId,reference,method,currency,rate,originalCents,totalCents,receiptCount:rows.length,receiptId:d.id,
+      actualFreight:cents/100}, {leg,groupId,reference,method,currency,rate,originalCents,totalCents,receiptCount:rows.length,receiptId:d.id,
       carrierId:carrier?.id||'',carrierName:carrier?.name||'',taxPolicy:totalCents?'noDeduction':'',phpRate,phpCents,phpTotalCents,
       payee,amountMode:'additional',lineCents:shares,
       shareOriginalCents:originalParts.slice(offset-weights.length,offset).reduce((a,b)=>a+b,0)});
@@ -31187,6 +31336,7 @@ function postReceiptFreight(ctx, b) {
   if (totalCents && b.settlement==='paid') settleReceiptFreight(ctx,results[0],{action:'pay',account:b.account,date:results[0].date});
   return results.map(r=>get('landedCostAdjustments',r.id));
 }
+route('POST','/api/receipt-freight/legs',ctx=>tx(()=>{postLegs(ctx,ctx.body,ctx.body.receiptIds,ctx.body.date);return {ok:true};}),{perm:'purchase'});
 route('POST','/api/receipt-freight',ctx=>tx(()=>postReceiptFreight(ctx,ctx.body||{})),{perm:'purchase'});
 route('POST', '/api/landed-cost-adjustments', ctx => tx(() => postLandedAdjustment(ctx,ctx.body||{})), { perm: 'purchase' });
 function postLandedAdjustment(ctx,b,charge=null) {
@@ -31519,6 +31669,10 @@ function reverseLandedAdjustment(ctx,rec) {
     lines: revLines,
   };
   put('landedCostAdjustments', revRec);
+  if(rec.receiptFreight?.leg){
+    const source=get('parcelFees',rec.receiptFreight.leg.id);
+    if(source)put('parcelFees',{...source,revision:uid()});
+  }
   rec.reversedById = revId;
   rec.reversedByNo = revNo;
   rec.reversedAt = revRec.createdAt;
@@ -32988,7 +33142,7 @@ const specialMaterials = require('./special-materials').createSpecialMaterials({
   userWhScope: ctx => userWhReadScope(ctx) || userWhScope(ctx),
   assertWhAllowed, seesCost, computeMaterialSummary, prepareMaterialData,
 });
-const inboundParcels = require('./inbound-parcels').createInboundParcels({
+const inboundParcels = require('./inbound-parcels').createInboundParcels({registerLeg,lockedLeg,checkBatch,
   route, tx, get, list, put, del, getMeta, setMeta, uid, fail, audit, str, today, kdnCall, kdnConf, kd100Call, kd100Conf, crypto,
   userStoreScope, assertWhAllowed, DEFAULT_WH, cleanSupplyPipelineConfig,
 });
