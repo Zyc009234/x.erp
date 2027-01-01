@@ -29276,7 +29276,7 @@ function pageFinance() {
     ]});
     const faModal = a => formModal({
       title: a ? '编辑固定资产 · ' + a.no : '新增固定资产',
-      data: a ? {...a} : { category:'机械设备', buyDate:today(), salvageRate:5, lifeMonths:36, accumDep:0, status:'使用中' },
+      data: a ? {...a, note: recordNoteText(a, 'note', 'remark')} : { category:'机械设备', buyDate:today(), salvageRate:5, lifeMonths:36, accumDep:0, status:'使用中' },
       fields: [
         {n:'name', l:'资产名称', req:1}, {n:'category', l:'类别', ph:'如：农机设备、办公电脑、运输车辆'},
         {n:'buyDate', l:'购置日期', type:'date', req:1}, {n:'origValue', l:'资产原值（元）', type:'number', req:1},
@@ -40685,7 +40685,7 @@ const A = {
     const canEditVariety = o.status !== '已作废' && o.status !== '已结算' && !(o.paid > 0.001) && o.approval?.state !== 'approved';
     formModal({
       title: '修改未结算粮食过磅单 · ' + o.no,
-      data: { version:o.version, productId:o.productId, grainType:o.grainType,wetDeductionPerJin:o.wetDeductionPerJin??.02,wetUnitPrice:o.wetUnitPrice??'',date: o.date, farmerName: o.farmerName, farmerPhone: o.farmerPhone || '', plateNo: o.plateNo || '', grossWeight: o.grossWeight, tareWeight: o.tareWeight, moisture: o.moisture, stdMoisture: o.stdMoisture ?? 14, impurity: o.impurity, unitPrice: o.baseUnitPrice ?? o.unitPrice, freightFee: o.freightFee || 0, note: o.note || '' },
+      data: { version:o.version, productId:o.productId, grainType:o.grainType,wetDeductionPerJin:o.wetDeductionPerJin??.02,wetUnitPrice:o.wetUnitPrice??'',date: o.date, farmerName: o.farmerName, farmerPhone: o.farmerPhone || '', plateNo: o.plateNo || '', grossWeight: o.grossWeight, tareWeight: o.tareWeight, moisture: o.moisture, stdMoisture: o.stdMoisture ?? 14, impurity: o.impurity, unitPrice: o.baseUnitPrice ?? o.unitPrice, freightFee: o.freightFee || 0, note: recordNoteText(o, 'note', 'remark') },
       fields: [
         {n:'date', l:'过磅日期', type:'date', req:1}, {n:'farmerName', l:'往来方 / 农户', req:1},
         {n:'productId', l:canEditVariety ? '粮食种类（未审核/未结算前可改）' : '粮食种类（已审核/已结算不可改）', type:'select', disabled:!canEditVariety, opts:(db.products || []).filter(p => p.id === o.productId || (!p.archived && !p.serial && ['kg','公斤','千克','斤','吨'].includes(p.unit))).map(p => [p.id, `${p.name}${p.sku ? ' (' + p.sku + ')' : ''}${p.unit ? ' · ' + p.unit : ''}`])},

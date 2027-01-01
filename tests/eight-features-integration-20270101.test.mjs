@@ -852,3 +852,126 @@ test('I10 (Round 5 P2): Canonical remark/note precedence respects explicit empty
     await s.stop();
   }
 });
+
+test('I11 (Round 6 P2): grainEdit & faModal prefill legacy-only remark so partial edit preserves it and explicit clear persists empty', async () => {
+  const vm = await import('node:vm');
+  const indexHtml = fs.readFileSync(path.join(ROOT, 'src', 'index.html'), 'utf8');
+  const grainEditBlock = indexHtml.slice(indexHtml.indexOf('grainEdit: id =>'), indexHtml.indexOf('grainDelPay:'));
+  assert.match(grainEditBlock, /note:\s*recordNoteText\(o,\s*'note',\s*'remark'\)/);
+  assert.doesNotMatch(grainEditBlock, /note:\s*o\.note\s*\|\|\s*''/);
+  const faModalBlock = indexHtml.slice(indexHtml.indexOf('const faModal = a =>'), indexHtml.indexOf("$('#faAddBtn').onclick"));
+  assert.match(faModalBlock, /data:\s*a\s*\?\s*\{\.\.\.a,\s*note:\s*recordNoteText\(a,\s*'note',\s*'remark'\)\}/);
+
+  const m = indexHtml.match(/function recordNoteText\(rec,\s*primary,\s*legacy\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(m, 'src/index.html must define recordNoteText');
+  const recordNoteText = vm.runInNewContext(`(${m[0]})`);
+
+  const grainInit = o => ({
+    version: o.version, productId: o.productId, date: o.date, farmerName: o.farmerName,
+    farmerPhone: o.farmerPhone || '', plateNo: o.plateNo || '',
+    grossWeight: o.grossWeight, tareWeight: o.tareWeight, moisture: o.moisture,
+    stdMoisture: o.stdMoisture ?? 14, impurity: o.impurity,
+    unitPrice: o.baseUnitPrice ?? o.unitPrice, freightFee: o.freightFee || 0,
+    note: recordNoteText(o, 'note', 'remark'),
+  });
+  const faInit = a => ({ ...a, note: recordNoteText(a, 'note', 'remark') });
+
+  const s = await startServer();
+  try {
+    await ok(s.base, s.token, 'PUT', '/api/settings', {
+      modules: ['dashboard', 'inventory', 'products', 'sales', 'purchase', 'parties', 'finance', 'reports', 'repair', 'agri'],
+    });
+    const gp = await ok(s.base, s.token, 'POST', '/api/products', { sku: 'GR-R6-01', name: '测试玉米', unit: 'kg', cost: 2, price: 3 });
+
+    // Seed normal note-only grain & asset, then inject legacy remark-only + dual explicit-empty records via backup/restore
+    const gNorm = await ok(s.base, s.token, 'POST', '/api/graindocs', {
+      dir: 'in', date: '2026-12-20', farmerName: '普通农户', farmerPhone: '13800000001',
+      productId: gp.id, wh: 'w1', grossWeight: 500, tareWeight: 100, moisture: 12, impurity: 0, unitPrice: 2.5, note: '普通粮单备注',
+    });
+    const faNorm = await ok(s.base, s.token, 'POST', '/api/fixed-assets', {
+      name: '普通资产', category: '电子设备', buyDate: '2026-12-20', origValue: 2000, lifeMonths: 36, dept: '财务部', note: '普通资产备注',
+    });
+
+    const gLegCreate = await ok(s.base, s.token, 'POST', '/api/graindocs', {
+      dir: 'in', date: '2026-12-10', farmerName: '旧农户', farmerPhone: '13800001234',
+      productId: gp.id, wh: 'w1', grossWeight: 400, tareWeight: 100, moisture: 12, impurity: 0, unitPrice: 2, note: '将被转旧字段',
+    });
+    const gEmpCreate = await ok(s.base, s.token, 'POST', '/api/graindocs', {
+      dir: 'in', date: '2026-12-11', farmerName: '空备注农户', farmerPhone: '13800002222',
+      productId: gp.id, wh: 'w1', grossWeight: 400, tareWeight: 100, moisture: 12, impurity: 0, unitPrice: 2, note: '',
+    });
+
+    const bk = await ok(s.base, s.token, 'GET', '/api/backup');
+    const bkGrLeg = bk.data.grainDocs.find(g => g.id === gLegCreate.id);
+    delete bkGrLeg.note;
+    bkGrLeg.remark = '历史仅remark粮单';
+    const bkGrEmp = bk.data.grainDocs.find(g => g.id === gEmpCreate.id);
+    bkGrEmp.note = '';
+    bkGrEmp.remark = '陈旧remark';
+    bk.data.fixedAssets.push({
+      id: 'r6_leg_fa', no: 'FA-R6-LEG', name: '旧资产', category: '电子设备', buyDate: '2026-12-10',
+      origValue: 1500, salvageRate: 5, lifeMonths: 36, accumDep: 0, netValue: 1500, dept: '生产部', status: '使用中',
+      remark: '历史仅remark资产',
+    });
+    bk.data.fixedAssets.push({
+      id: 'r6_emp_fa', no: 'FA-R6-EMP', name: '空备注资产', category: '电子设备', buyDate: '2026-12-11',
+      origValue: 1500, salvageRate: 5, lifeMonths: 36, accumDep: 0, netValue: 1500, dept: '生产部', status: '使用中',
+      note: '', remark: '陈旧remark',
+    });
+    await ok(s.base, s.token, 'POST', '/api/restore', bk);
+
+    // Verify initial form data for normal, legacy-only, and dual explicit-empty records
+    let d = await ok(s.base, s.token, 'GET', '/api/data');
+    const grLeg0 = d.data.grainDocs.find(g => g.id === gLegCreate.id);
+    const grEmp0 = d.data.grainDocs.find(g => g.id === gEmpCreate.id);
+    const grNorm0 = d.data.grainDocs.find(g => g.id === gNorm.id);
+    assert.equal(grainInit(grNorm0).note, '普通粮单备注');
+    assert.equal(grainInit(grLeg0).note, '历史仅remark粮单');
+    assert.equal(grainInit(grEmp0).note, '');
+
+    const faLeg0 = d.data.fixedAssets.find(a => a.id === 'r6_leg_fa');
+    const faEmp0 = d.data.fixedAssets.find(a => a.id === 'r6_emp_fa');
+    const faNorm0 = d.data.fixedAssets.find(a => a.id === faNorm.id);
+    assert.equal(faInit(faNorm0).note, '普通资产备注');
+    assert.equal(faInit(faLeg0).note, '历史仅remark资产');
+    assert.equal(faInit(faEmp0).note, '');
+
+    // Partial edit on legacy grainDoc (change ONLY phone) preserves original remark
+    await ok(s.base, s.token, 'PUT', `/api/graindocs/${gLegCreate.id}`, { ...grainInit(grLeg0), farmerPhone: '13900001111' });
+    d = await ok(s.base, s.token, 'GET', '/api/data');
+    const grLeg1 = d.data.grainDocs.find(g => g.id === gLegCreate.id);
+    assert.equal(grLeg1.farmerPhone, '13900001111');
+    assert.equal(recordNoteText(grLeg1, 'note', 'remark'), '历史仅remark粮单');
+
+    // Explicit clear on legacy grainDoc persists empty across reload & backup/restore
+    await ok(s.base, s.token, 'PUT', `/api/graindocs/${gLegCreate.id}`, { ...grainInit(grLeg1), note: '' });
+    d = await ok(s.base, s.token, 'GET', '/api/data');
+    assert.equal(d.data.grainDocs.find(g => g.id === gLegCreate.id).note, '');
+    assert.equal(recordNoteText(d.data.grainDocs.find(g => g.id === gLegCreate.id), 'note', 'remark'), '');
+
+    // Partial edit on legacy fixedAsset (change ONLY dept) preserves original remark
+    await ok(s.base, s.token, 'PUT', '/api/fixed-assets/r6_leg_fa', { ...faInit(faLeg0), dept: '质检部' });
+    d = await ok(s.base, s.token, 'GET', '/api/data');
+    const faLeg1 = d.data.fixedAssets.find(a => a.id === 'r6_leg_fa');
+    assert.equal(faLeg1.dept, '质检部');
+    assert.equal(recordNoteText(faLeg1, 'note', 'remark'), '历史仅remark资产');
+
+    // Explicit clear on legacy fixedAsset persists empty across reload & backup/restore
+    await ok(s.base, s.token, 'PUT', '/api/fixed-assets/r6_leg_fa', { ...faInit(faLeg1), note: '' });
+    // Dual explicit-empty records stay empty on partial edit
+    await ok(s.base, s.token, 'PUT', `/api/graindocs/${gEmpCreate.id}`, { ...grainInit(grEmp0), farmerPhone: '13900002222' });
+    await ok(s.base, s.token, 'PUT', '/api/fixed-assets/r6_emp_fa', { ...faInit(faEmp0), dept: '审计部' });
+
+    const bk2 = await ok(s.base, s.token, 'GET', '/api/backup');
+    await ok(s.base, s.token, 'POST', '/api/restore', bk2);
+    const after = await ok(s.base, s.token, 'GET', '/api/data');
+    assert.equal(recordNoteText(after.data.grainDocs.find(g => g.id === gLegCreate.id), 'note', 'remark'), '');
+    assert.equal(recordNoteText(after.data.fixedAssets.find(a => a.id === 'r6_leg_fa'), 'note', 'remark'), '');
+    assert.equal(recordNoteText(after.data.grainDocs.find(g => g.id === gEmpCreate.id), 'note', 'remark'), '');
+    assert.equal(recordNoteText(after.data.fixedAssets.find(a => a.id === 'r6_emp_fa'), 'note', 'remark'), '');
+    assert.equal(recordNoteText(after.data.grainDocs.find(g => g.id === gNorm.id), 'note', 'remark'), '普通粮单备注');
+    assert.equal(recordNoteText(after.data.fixedAssets.find(a => a.id === faNorm.id), 'note', 'remark'), '普通资产备注');
+  } finally {
+    await s.stop();
+  }
+});
