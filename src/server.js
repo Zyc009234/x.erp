@@ -2626,6 +2626,7 @@ function deleteEntity(ctx, col, id) {
       list('purchaseReturns').filter(o => o.supplierId === id).forEach(o => refs.push(`采购退货单 ${o.no || o.id}`));
       db.prepare('SELECT name FROM ec_shops WHERE customer_id=?').all(id).forEach(s => refs.push('电商店铺 ' + s.name));
     } else if (col === 'suppliers') {
+      list('landedCostAdjustments').filter(a=>a.receiptFreight?.carrierId===id).forEach(a=>refs.push(a.no));
       list('purchases').filter(o => o.supplierId === id).forEach(o => refs.push(`采购单 ${o.no || o.id}`));
       list('purchaseReturns').filter(o => o.supplierId === id).forEach(o => refs.push(`采购退货单 ${o.no || o.id}`));
     }
@@ -11240,13 +11241,16 @@ function visibleData(ctx) {
   data.purchaseReturns=data.purchaseReturns.map(o=>maskOrder(ctx,'purchaseReturn',withInvSummary('purchaseReturn',o)));
   data.stockDocs=data.stockDocs.map(o=>maskStockDoc(ctx,o));
   if (P.has('purchase') && seesCost(ctx.perms)) {
-    const confirmed = new Set(list('landedCostAdjustments')
+    const adjustments = list('landedCostAdjustments');
+    const confirmed = new Set(adjustments
       .filter(a=>a.receiptFreight && !a.isReversal && !a.reversedById)
       .map(a=>a.receiptFreight.receiptId));
     const states = new Map();
+    const tracked = new Set(adjustments.map(a=>a.receiptFreight?.receiptId).filter(Boolean));
     for (const d of data.stockDocs) {
-      if (d.status !== '正常' || d.dir !== 'in') continue;
-      const state = confirmed.has(d.id) ? 'confirmed' : d.freightPending ? 'pending' : '';
+      if (!['正常','待审核'].includes(d.status) || d.dir !== 'in') continue;
+      const state = confirmed.has(d.id) ? 'confirmed' : (d.freightPending || tracked.has(d.id)) ? 'pending' : '';
+      if (state) d.receiptFreightState=state;
       if (state && states.get(d.srcOrderId)!=='pending') states.set(d.srcOrderId,state);
     }
     data.purchases=data.purchases.map(o=>states.has(o.id)?{...o,receiptFreightState:states.get(o.id)}:o);
@@ -11420,7 +11424,7 @@ function visibleData(ctx) {
   return data;
 }
 
-const AUTO_CATS = [...Object.values(ORD).map(C => C.fin[1]), '农产品收购'];  // 单据自动生成的科目，手工不能记
+const AUTO_CATS = [...Object.values(ORD).map(C => C.fin[1]), '农产品收购', '采购运费付款','采购运费退款'];  // 单据自动生成的科目，手工不能记
 function effectiveFinCats(type, s = getMeta('settings', {})) {
   const raw = s?.finCatPresets?.[type];
   if (Array.isArray(raw)) {
@@ -23581,7 +23585,7 @@ function receivePurchaseOrder(ctx, poId) {
     }
     if (freshPo) syncOrderFulfillment(freshPo, 'purchase');
     if (b.receiptFreight) {
-      if (!doc || doc.status !== '正常') fail('实际运费须关联已审核入库单，请审核后补录',409);
+      if (!doc || (doc.status !== '正常' && !(doc.status==='待审核' && b.receiptFreight.pending===true))) fail('实际运费须关联已审核入库单，请审核后补录',409);
       if (!ctx.perms.has('purchase') || !seesCost(ctx.perms)) fail('需要采购和成本权限',403);
       if (b.receiptFreight.pending === true) {
         doc.freightPending = true;
@@ -30707,7 +30711,7 @@ function evaluateLandedCostAdjustment(ctx, po, receiptDocs, b, charge = null) {
   if (expectedVer !== undefined && expectedVer !== null && expectedVer !== '' && Number(expectedVer) !== Number(po.lcaVersion || 0)) {
     fail('采购单成本调整版本已变化，请刷新页面后重新预览提交', 409);
   }
-  const currentTargetCents = po.confirmedFreightTargetCents != null
+  const currentTargetCents = charge ? 0 : po.confirmedFreightTargetCents != null
     ? Number(po.confirmedFreightTargetCents)
     : Math.round(((Number(po.landedCost) || 0) + (Number(po.landedCostAdjusted) || 0)) * 100);
   const currentEffectiveFreight = round2(currentTargetCents / 100);
@@ -30727,7 +30731,7 @@ function evaluateLandedCostAdjustment(ctx, po, receiptDocs, b, charge = null) {
   }
   // B06：目标模式下未传 poVersion 且命中历史已确认目标时拦截 409，防止旧请求重放静默覆盖新目标
   if (hasActual && appliedDeltaCents !== 0 && (expectedVer === undefined || expectedVer === null || expectedVer === '')) {
-    if (activeAdjs.some(a => a.targetCents === targetCents)) {
+    if (activeAdjs.some(a => !a.receiptFreight && a.targetCents === targetCents)) {
       fail(`该目标运费（¥${actFr.toFixed(2)}）曾为历史调整目标，当前已确认目标为 ¥${currentEffectiveFreight.toFixed(2)}；如确认需回调运费，请刷新页面并携带最新版本号（poVersion=${Number(po.lcaVersion || 0)}）后重新提交`, 409);
     }
   }
@@ -30990,7 +30994,60 @@ route('POST', '/api/landed-cost-adjustments/preview', ctx => {
     cogsAllocations: ev.allCogsAllocs,
   };
 }, { perm: 'purchase' });
-// A bill line is an additional carrier charge, never supplier consideration.
+// Settlement is a separate cash fact. Refunds never edit the original payment.
+function settleReceiptFreight(ctx, rec, b) {
+  if (!ctx.perms.has('finance') || !seesCost(ctx.perms)) fail('需要财务和成本权限',403);
+  const fee=rec.receiptFreight;
+  if (!fee?.carrierId || !fee.totalCents || rec.isReversal || rec.reversedById) fail('该费用无法结算',409);
+  const refund=b.action==='refund';
+  if (!['pay','refund'].includes(b.action) || !isDate(b.date) || !str(b.account,64)) fail('请选择付款或退款、日期及资金账户');
+  gap.accounting.assertDateNotInClosedPeriod(b.date,'物流结算日期');
+  const account=pickAccount({account:b.account});
+  const members=list('landedCostAdjustments').filter(a=>a.receiptFreight?.groupId===fee.groupId && !a.isReversal);
+  if (members.length!==fee.receiptCount) fail('账单明细不完整',409);
+  for (const a of members) {
+    const po=get('purchases',a.purchaseId);
+    const docs=list('stockDocs').filter(d=>d.srcOrderId===a.purchaseId && d.dir==='in' && d.status==='正常');
+    assertLandedCostAdjustmentAccess(ctx,po,docs,a,'物流结算');
+    assertStoreAllowed(ctx,a.storeId,'物流结算');
+    if (a.reversedById || !!a.paymentId!==refund || a.paymentId!==rec.paymentId ||
+        b.date<(a.settlementDate||a.date) || (b.previousId||'')!==(a.lastSettlementId||'')) fail('结算状态或日期不符，请刷新核对',409);
+  }
+  // One payment operation, with separate finance sources for each store.
+  const stores=new Map();
+  for (const a of members.sort((x,y)=>x.postingSeq-y.postingSeq)) {
+    const bucket=stores.get(a.storeId)||{storeId:a.storeId,base:0,php:0,ids:[]};
+    bucket.base+=gap.money.cents(a.delta);
+    bucket.php+=a.receiptFreight.phpCents||0;
+    bucket.ids.push(a.id);
+    stores.set(a.storeId,bucket);
+  }
+  const buckets=[...stores.values()].filter(x=>x.base);
+  if (buckets.reduce((n,x)=>n+x.base,0)!==fee.totalCents) fail('物流账单金额不符',409);
+  const original=gap.money.split(fee.originalCents,buckets.map(x=>x.base));
+  const id=uid(),payments=[];
+  for (const [index,x] of buckets.entries()) {
+    const cents=fee.currency==='PHP'?x.php:original[index];
+    if(!cents)fail('分店原币金额不足一分，请分别登记',409);
+    const f={id:index?uid():id,type:refund?'income':'expense',date:b.date,category:refund?'采购运费退款':'采购运费付款',
+      ref:rec.no,account:account.id,method:account.kind,storeId:x.storeId,operator:ctx.user.name,
+      amount:cents/100,currency:fee.currency,exchangeRate:fee.rate,customExchangeRate:true,baseCents:x.base,
+      note:fee.carrierName+' · '+fee.reference,freightSettlement:{groupId:fee.groupId,carrierId:fee.carrierId,
+        operationId:id,phpCents:fee.phpTotalCents==null?null:x.php,refundOf:rec.paymentId||'',adjustmentIds:x.ids}};
+    put('finance',f);
+    payments.push(f.id);
+    audit(ctx,f.category,rec.no+' '+f.note+' '+f.amount+' '+f.currency);
+  }
+  for (const a of members) {
+    a.paymentId=refund?'':id;
+    a.lastSettlementId=id;
+    a.settlementDate=b.date;
+    put('landedCostAdjustments',a);
+  }
+  return {id,payments};
+}
+route('POST','/api/receipt-freight/:id/settle',ctx=>tx(()=>settleReceiptFreight(ctx,
+  get('landedCostAdjustments',ctx.params.id)||fail('调整单不存在',404),ctx.body||{})),{perm:'purchase'});
 // Split once across all receipt lines, then post each receipt in the same transaction.
 function postReceiptFreight(ctx, b) {
   if (!seesCost(ctx.perms)) fail('需要成本权限',403);
@@ -31007,11 +31064,18 @@ function postReceiptFreight(ctx, b) {
   const originalCents = gap.money.cents(amount);
   const totalCents = FX.convertCents(originalCents,currency,'CNY',settings);
   if (originalCents && !totalCents || totalCents > 999999999999) fail('折算金额超出范围');
+  const carrier=totalCents ? get('suppliers',str(b.carrierId,64)) : null;
+  if (totalCents && (!carrier || carrier.off || !['paid','due'].includes(b.settlement) || b.taxPolicy!=='noDeduction'))
+    fail('请选择承运方、待付或已付，并确认费用全额计入成本（无进项抵扣）');
+  const phpRate=FX.resolveRate('PHP','CNY',settings);
+  const phpTotalCents=currency==='PHP'?originalCents:phpRate?FX.convertCents(totalCents,'CNY','PHP',settings):null;
+  if (totalCents && list('glBooks').some(book=>book.currency==='PHP') && !phpTotalCents) fail('请先配置 PHP 核算汇率');
   const rows = receiptIds.map(id => {
     const d = get('stockDocs',str(id,64));
     const po = d && get('purchases',d.srcOrderId);
     if (!po || d.status !== '正常' || d.dir !== 'in' || d.srcOrderKind !== 'purchase' || d.id !== id) fail('需要有效采购入库单',409);
     assertLandedCostAdjustmentAccess(ctx,po,[d],null,'入库单');
+    if (totalCents && po.supplierId===carrier.id) fail('货物供应商费用请在原采购单处理');
     if (method === 'amount' && (po.currency || 'CNY') !== 'CNY') fail('外币采购请按数量分摊人民币费用');
     const weights = d.items.filter(it=>it.qty>1e-8).map(it=>{
       if (method === 'qty') return Math.round(it.qty*10000);
@@ -31024,17 +31088,21 @@ function postReceiptFreight(ctx, b) {
   });
   const parts = gap.money.split(totalCents,rows.flatMap(r=>r.weights));
   const groupId = uid();
+  const phpParts=phpTotalCents===null?null:gap.money.split(phpTotalCents,parts);
   let offset = 0;
-  return rows.map(({d,po,weights})=>{
+  const results=rows.map(({d,po,weights})=>{
     const shares = parts.slice(offset,offset+weights.length);
     offset += weights.length;
     const cents = shares.reduce((a,b)=>a+b,0);
     const current = get('purchases',po.id);
-    const base = current.confirmedFreightTargetCents ?? Math.round(((+current.landedCost||0)+(+current.landedCostAdjusted||0))*100);
+    const phpCents=phpParts?phpParts.slice(offset-weights.length,offset).reduce((a,b)=>a+b,0):null;
     return postLandedAdjustment(ctx,{purchaseId:po.id,date:b.date,poVersion:current.lcaVersion||0,
-      actualFreight:(base+cents)/100}, {groupId,reference,method,currency,rate,originalCents,totalCents,receiptCount:rows.length,receiptId:d.id,
+      actualFreight:cents/100}, {groupId,reference,method,currency,rate,originalCents,totalCents,receiptCount:rows.length,receiptId:d.id,
+      carrierId:carrier?.id||'',carrierName:carrier?.name||'',taxPolicy:totalCents?'noDeduction':'',phpRate,phpCents,phpTotalCents,
       payee:'carrier',lineCents:shares});
   });
+  if (totalCents && b.settlement==='paid') settleReceiptFreight(ctx,results[0],{action:'pay',account:b.account,date:results[0].date});
+  return results.map(r=>get('landedCostAdjustments',r.id));
 }
 route('POST','/api/receipt-freight',ctx=>tx(()=>postReceiptFreight(ctx,ctx.body||{})),{perm:'purchase'});
 route('POST', '/api/landed-cost-adjustments', ctx => tx(() => postLandedAdjustment(ctx,ctx.body||{})), { perm: 'purchase' });
@@ -31086,7 +31154,7 @@ function postLandedAdjustment(ctx,b,charge=null) {
   const effStoreId = po.storeId || receiptDocs[0]?.storeId || effWh || DEFAULT_WH;
   const ev = evaluateLandedCostAdjustment(ctx, po, receiptDocs, b, charge);
   if (!charge && Math.abs(ev.appliedDeltaCents) < 1) {
-    if (ev.hasActual && ev.latestActive && Math.abs((Number(ev.latestActive.actualFreight) || 0) - ev.actFr) < 0.01) {
+    if (ev.hasActual && ev.latestActive && !ev.latestActive.receiptFreight && Math.abs((Number(ev.latestActive.actualFreight) || 0) - ev.actFr) < 0.01) {
       return { ...ev.latestActive, idempotent: true };
     }
     fail('实际运费与当前已确认目标运费一致，无需调整', 400);
@@ -31173,8 +31241,10 @@ function postLandedAdjustment(ctx,b,charge=null) {
     lines,
   };
   put('landedCostAdjustments', rec);
-  po.landedCostAdjusted = round2((Number(po.landedCostAdjusted) || 0) + delta);
-  po.confirmedFreightTargetCents = ev.targetCents;
+  if (!charge) {
+    po.landedCostAdjusted = round2((Number(po.landedCostAdjusted) || 0) + delta);
+    po.confirmedFreightTargetCents = ev.targetCents;
+  }
   po.lcaVersion = nextLcaVer;
   put('purchases', po);
   audit(ctx, '采购到岸成本调整', `${rec.no} ${po.no} 差额 ¥${delta.toFixed(2)}（库存 ¥${rec.inventoryDelta.toFixed(2)} / 已销 ¥${rec.cogsDelta.toFixed(2)}）`);
@@ -31198,6 +31268,8 @@ function reverseLandedAdjustment(ctx,rec) {
   const b = ctx.body || {};
   if (b.date !== undefined && b.date !== '' && !isDate(b.date)) fail('冲销日期格式不正确（须为 YYYY-MM-DD）', 400);
   const voidDate = b.date ? str(b.date, 10) : today();
+  if (rec.paymentId) fail('请先登记承运方实际退款，再冲销费用',409);
+  if (rec.settlementDate && voidDate<rec.settlementDate) fail('冲销日期不能早于退款日期',409);
   gap?.accounting?.assertDateNotInClosedPeriod?.(voidDate, '冲销日期');
   if (rec.date && voidDate < String(rec.date).slice(0, 10)) {
     fail(`冲销日期（${voidDate}）不能早于原调整日期（${rec.date}）`, 409);
@@ -31371,12 +31443,11 @@ function reverseLandedAdjustment(ctx,rec) {
   rec.voidDate = voidDate;
   put('landedCostAdjustments', rec);
   if (po) {
-    po.landedCostAdjusted = round2((Number(po.landedCostAdjusted) || 0) - (Number(rec.delta) || 0));
-    const remainAdjs = activeAdjustmentsForPo(po.id);
-    const prevAdj = remainAdjs[remainAdjs.length - 1];
-    if (prevAdj) po.confirmedFreightTargetCents = Math.round((Number(prevAdj.actualFreight) || 0) * 100);
-    else if (rec.prevTargetCents != null) po.confirmedFreightTargetCents = rec.prevTargetCents;
-    else delete po.confirmedFreightTargetCents;
+    if (!rec.receiptFreight) {
+      po.landedCostAdjusted = round2((Number(po.landedCostAdjusted) || 0) - (Number(rec.delta) || 0));
+      if (rec.prevTargetCents != null) po.confirmedFreightTargetCents = rec.prevTargetCents;
+      else delete po.confirmedFreightTargetCents;
+    }
     po.lcaVersion = (Number(po.lcaVersion) || 0) + 1;
     put('purchases', po);
   }

@@ -87,7 +87,8 @@ test('#142 T11: post-receipt freight adjustment 650 -> 945 (+295) splits accurat
   const mine = listRes.data.filter(x => !String(x?.id || '').startsWith('demo_'));
   assert.equal(mine.length, 1);
   assert.equal(mine[0].no, adj.data.no);
-  const leg = await req("POST", "/api/receipt-freight", {reference:"last-mile",currency:"CNY",amount:"10.00",method:"amount",receiptIds:adj.data.receiptDocIds},token);
+  const carrier=(await req('POST','/api/suppliers',{name:'物流示例'},token)).data;
+  const leg = await req("POST", "/api/receipt-freight", {carrierId:carrier.id,settlement:'due',taxPolicy:'noDeduction',reference:"last-mile",currency:"CNY",amount:"10.00",method:"amount",receiptIds:adj.data.receiptDocIds},token);
   assert.equal(leg.status,200,JSON.stringify(leg.data));
   assert.equal(leg.data[0].inventoryDelta,4);
   assert.equal(leg.data[0].cogsDelta,6);
@@ -108,7 +109,8 @@ test('Partial receipts, pending, shared bill, duplicate, zero and reversal', asy
   const p=await post('products',{name:'示例箱',sku:'FF01',unit:'个',supplierPrice:10,price:30});
   const order=()=>post('orders/purchase',{date:'2026-01-01',partyId:sup.id,items:[{productId:p.id,unit:'个',qty:10,price:10}]});
   const receive=(po,qty,receiptFreight,status)=>post('orders/purchase/'+po.id+'/receive',{items:[{lineIndex:0,qty}],receiptFreight},status);
-  const bill={currency:'CNY',reference:'BL-1',amount:'1.01',method:'qty'};
+  const carrier=await post('suppliers',{name:'物流示例'});
+  const bill={carrierId:carrier.id,settlement:'due',taxPolicy:'noDeduction',currency:'CNY',reference:'BL-1',amount:'1.01',method:'qty'};
   const a=await order(), b=await order();
   const first=await receive(a,2,{pending:true});
   assert.equal(first.doc.freightPending,true);

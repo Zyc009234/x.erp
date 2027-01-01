@@ -2281,7 +2281,7 @@ const deptBase = () => Array.isArray(db.settings.departments) ? db.settings.depa
 const depts = () => [...new Set([...deptBase(), ...db.employees.map(e => e.dept).filter(Boolean), ...(PEOPLE || []).map(p => p.dept).filter(Boolean)])];
 const METHODS = ['银行转账', '现金', '支付宝', '微信', 'GCash', '承兑汇票'];
 const FIN_CATS = {income: ['销售收款', '采购退款', '其他收入', '投资收益', '退款'], expense: ['采购付款', '销售退款', '工资', '房租', '水电', '办公费', '差旅', '营销推广', '快递费', '其他支出']};
-const AUTO_CATS = ['销售收款', '采购付款', '销售退款', '采购退款', '农产品收购'];  // 单据自动生成的科目，手工记账不能选
+const AUTO_CATS = ['销售收款', '采购付款', '销售退款', '采购退款', '农产品收购','采购运费付款','采购运费退款'];  // 单据自动生成的科目，手工记账不能选
 const STATUS_COLOR = {'待发货':'orange','部分发货':'blue','已发货':'blue','已完成':'green','已作废':'gray','待审核':'orange','部分入库':'blue','已审核':'blue','已入库':'green','待入库':'orange','待出库':'orange','已出库':'green','预退款待入库':'orange','预退款待出库':'orange','在职':'green','试用期':'blue','离职':'gray','待开具':'orange','已开具':'green','待收票':'orange','已收票':'green','正常':'green'};
 const ORD = {
   sales:    {db:'sales', title:'销售订单', doc:'销售单', prefix:'SO', party:'customers', partyKey:'customerId', partyLabel:'客户', priceKey:'price', paidKey:'received', payWord:'收款', statuses:['待发货','已发货','已完成','已作废']},
@@ -10713,6 +10713,7 @@ function docView(id) {
   <div class="m-body"><div class="slip-preview" id="slipPrev">${slipHtml(o, {showMoney:mo && prefs.slipMoney !== false, detail:true})}</div>
   ${o.dir === 'out' && (o.items || []).some(i => i.bin || prodBin(prodOf(i.productId), o.wh)) ? `<div style="margin-top:12px"><div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px"><h4 style="margin:0">出库拣货货位指引（按区域 → 货架 → 层位排序）</h4><button type="button" class="btn sm" id="docPickPrint">${ic('printer')}打印拣货单</button></div><div class="table-wrap"><table class="tbl compact"><thead><tr><th>货位</th><th>编码</th><th>商品</th><th>规格</th><th class="num">出库数量</th></tr></thead><tbody>${sortItemsByBin(o.items, o.wh).map(i => { const p = prodOf(i.productId), bc = i.bin || prodBin(p, o.wh); return `<tr><td><b>${esc(bc || '未设货位')}</b></td><td>${esc(p.sku || '')}</td><td>${esc(p.name || '')}</td><td>${esc(p.spec || '-')}</td><td class="num"><b>${lineQty(i)}</b> ${esc(lineUnit(i, p))}</td></tr>`; }).join('')}</tbody></table></div></div>` : ''}
   ${o.dir === 'in' && mo && (o.items || []).some(i => (+i.freight || 0) > 0) ? `<div style="margin-top:12px"><h4 style="margin:0 0 6px">入库到岸成本拆解（商品成本 + 运费分摊）</h4><div class="table-wrap"><table class="tbl compact"><thead><tr><th>商品</th><th class="num">数量</th><th class="num">商品成本</th><th class="num">运费分摊</th><th class="num">到岸成本</th></tr></thead><tbody>${o.items.map(i => { const p = prodOf(i.productId), bc = i.baseCost != null ? +i.baseCost : +(i.uprice ?? i.price ?? 0), fr = +i.freight || 0, fu = +i.freightUnit || (fr > 0 && i.qty ? +(fr / i.qty).toFixed(4) : 0), lc = +(i.uprice ?? i.price ?? (bc + fu)).toFixed(4); return `<tr><td>${esc(p.name || '')}</td><td class="num">${lineQty(i)} ${esc(lineUnit(i, p))}</td><td class="num">${money(bc)}</td><td class="num">${fr > 0 ? `${money(fr)}<div class="sub-t">单件 +${fu}</div>` : '-'}</td><td class="num"><b>${money(lc)}</b></td></tr>`; }).join('')}</tbody></table></div></div>` : ''}
+  ${o.dir==='in'&&o.srcOrderKind==='purchase'?freightStatus(o):''}
   ${o.srcOrderNo ? `<p class="sub-t" style="margin-top:10px">来源订单：<a class="link" data-act="${o.srcOrderKind === 'repair' ? 'repairView' : o.srcOrderKind === 'eng' ? 'engView' : o.srcOrderKind === 'grain' ? 'grainView' : 'orderView'}" data-id="${(o.srcOrderKind === 'grain' || o.srcOrderKind === 'eng' || o.srcOrderKind === 'repair') ? esc(o.srcOrderId) : `${esc(o.srcOrderKind || (o.dir === 'out' ? 'sales' : 'purchase'))}|${esc(o.srcOrderId)}`}">${esc(o.srcOrderNo)}</a>${o.dir === 'out' && o.srcOrderKind === 'sales' && o.srcOrderId && can('sales') && (() => { const so = byId(db.sales, o.srcOrderId); return so && so.status !== '已作废' && unpaidOf('sales', so) > 0.001; })() ? ` <button class="btn sm primary" data-act="uxMixed" data-id="sales|${esc(o.srcOrderId)}" style="margin-left:8px">组合收款</button>` : ''}</p>` : (o.dir === 'out' && o.type === '销售出库' && o.status !== '已作废' && can('sales') ? `<p class="sub-t" style="margin-top:10px">未关联销售订单 <button class="btn sm" data-act="docLinkSale" data-id="${o.id}" style="margin-left:6px">转为销售订单（计入对账）</button></p>` : '')}
   <p class="sub-t" style="margin-top:10px">开单时间 ${fmtTime(o.createdAt)} · 已打印 ${o.printCount || 0} 次${o.approver && o.status === '正常' ? appr : ''}</p>${o.status === '正常' ? '' : appr}
   ${o.dir === 'out' ? shipBlock('out', o, o.status !== '已作废') : ''}</div>
@@ -21492,34 +21493,57 @@ function freightStatus(o) {
 }
 function freightText(key) {
   const labels = {
-    title:['新增第三方运费','新增第三方運費','Additional carrier freight','Flete adicional del transportista'],
-    skip:['沿用原单','沿用原單','Keep original','Sin cambios'],
-    pending:['待确认','待確認','Pending','Pendiente'],
-    confirmed:['已确认','已確認','Confirmed','Confirmado'],
-    ref:['唯一账单行号（含运输段）','唯一帳單行號（含運輸段）','Unique bill line / leg','Línea única / tramo'],
-    amount:['按采购金额','按採購金額','By purchase value','Por importe'],
-    qty:['按数量','按數量','By quantity','Por cantidad'],
-    hint:['只填未计入原单的新增费用，零表示确认免费。不增加供应商应付。','只填未計入原單的新增費用，零表示確認免費。不增加供應商應付。','Only extra charges. Zero confirms free freight. Supplier balance unchanged.','Solo cargos nuevos. Cero confirma envío gratis. No modifica el saldo del proveedor.'],
-    receipts:['勾选共同承担费用的入库单','勾選共同承擔費用的入庫單','Select receipts sharing this charge','Seleccione las entradas que comparten el cargo'],
-    reversed:['已冲销','已沖銷','Reversed','Revertido'],
-    reversal:['冲销单','沖銷單','Reversal','Reversión'],
-    group:['冲销整条账单（含其他采购单）','沖銷整條帳單（含其他採購單）','Reverse entire bill line across orders','Revertir la línea en todas las órdenes'],
-    reverse:['冲销','沖銷','Reverse','Revertir'],
-    split:['库存 / 已售','庫存 / 已售','Stock / COGS','Inventario / Coste de ventas'],
-    post:['确认入账','確認入帳','Post charge','Registrar cargo']
+    "carrierCost": "新增第三方运费",
+    "title": "新增第三方运费",
+    "skip": "沿用原单",
+    "pending": "运费待确认",
+    "confirmed": "运费已确认",
+    "ref": "唯一账单行号（含运输段）",
+    "amount": "按采购金额",
+    "qty": "按数量",
+    "hint": "只填未计入原单的新增费用，零表示确认免费。不增加供应商应付。",
+    "receipts": "勾选共同承担费用的入库单",
+    "carrier": "承运方（供应商档案）",
+    "terms": "运费结算状态",
+    "paid": "运费已付",
+    "due": "运费待付",
+    "pay": "整单付款",
+    "refund": "登记整单退款",
+    "account": "资金账户",
+    "tax": "全额计入成本，无进项抵扣",
+    "target": "原单运费目标（不含新增第三方费用）",
+    "approval": "审核通过后再确认金额",
+    "baseline": "净采购金额（原口径）",
+    "adjustment": "原单运费补差",
+    "landed": "综合到岸成本",
+    "basis": "采购按单据日，补差、第三方费用和冲销按调整日，均为人民币",
+    "reversed": "已冲销",
+    "reversal": "冲销单",
+    "group": "冲销整条账单（含其他采购单）",
+    "reverse": "冲销",
+    "split": "库存 / 已售",
+    "post": "确认入账"
   };
-  return labels[key][({'zh-TW':1,en:2,es:3})[globalThis.XerpI18n?.getLanguage()]||0];
+  return globalThis.XerpI18n?.text(labels[key],{protect:false}) || labels[key];
+}
+function freightAccounts() {
+  return '<option value="">—</option>'+acctOpts().map(([id,name])=>`<option value="${esc(id)}">${esc(name)}</option>`).join('');
 }
 function freightFields() {
   const cur=salesCurrency(), rate=db.settings.currency?.rate ?? db.settings.currency?.cnyToPhp;
   return `<div class="form-grid">
     <label class="field"><span>${freightText('title')}</span><select id="rfCurrency"><option>CNY</option>${cur!=='CNY'&&rate?`<option value="${esc(cur)}">${esc(cur)} (1 CNY = ${esc(rate)} ${esc(cur)})</option>`:''}</select><input id="rfAmount"  required type="number" min="0" step="0.01"></label>
     <label class="field"><span>${freightText('ref')}</span><input id="rfRef" required maxlength="100"></label>
-    <label class="field"><span>${freightText('title')}</span><select id="rfMethod"><option value="qty">${freightText('qty')}</option><option value="amount">${freightText('amount')}</option></select></label>
+    <label class="field"><span>${globalThis.XerpI18n?.text('分摊方式')||'分摊方式'}</span><select id="rfMethod"><option value="qty">${freightText('qty')}</option><option value="amount">${freightText('amount')}</option></select></label>
+    <label class="field"><span>${freightText('carrier')}</span><select id="rfCarrier"><option value="">—</option>${(db.suppliers||[]).filter(x=>!x.off).map(x=>`<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></label>
+    <label class="field"><span>${freightText('terms')}</span><select id="rfTerms"><option value="">—</option><option value="due">${freightText('due')}</option>${can('finance')?`<option value="paid">${freightText('paid')}</option>`:''}</select></label>
+    ${can('finance')?`<label class="field"><span>${freightText('account')}</span><select id="rfAccount">${freightAccounts()}</select></label>`:''}
+    <label><input type="checkbox" id="rfTax"> ${freightText('tax')}</label>
     <p class="sub-t">${freightText('hint')}</p></div>`;
 }
 function freightInput() {
-  return {reference:$('#rfRef').value.trim(),amount:$('#rfAmount').value,currency:$('#rfCurrency').value,rate:db.settings.currency?.rate ?? db.settings.currency?.cnyToPhp,method:$('#rfMethod').value};
+  return {carrierId:$('#rfCarrier').value,settlement:$('#rfTerms').value,account:$('#rfAccount')?.value,
+    taxPolicy:$('#rfTax').checked?'noDeduction':'',reference:$('#rfRef').value.trim(),amount:$('#rfAmount').value,currency:$('#rfCurrency').value,rate:db.settings.currency?.rate ?? db.settings.currency?.cnyToPhp,method:$('#rfMethod').value};
 }
 async function receiptFreightModal(po) {
   try {
@@ -21527,17 +21551,24 @@ async function receiptFreightModal(po) {
     const docs=db.stockDocs.filter(d=>d.dir==='in' && d.status==='正常' && byId(db.purchases,d.srcOrderId));
     const own=docs.filter(d=>d.srcOrderId===po.id);
     const history=records.filter(r=>r.purchaseId===po.id);
+    const active=history.filter(r=>r.receiptFreight && !r.isReversal && !r.reversedById);
+    const total=active.reduce((n,r)=>n+Math.round(r.delta*100),0);
+    const unpaid=active.reduce((n,r)=>n+(r.paymentId?0:Math.round(r.delta*100)),0);
     openModal(`${modalHead(freightText('title')+' · '+esc(po.no))}<div class="m-body">
       <b>${freightText('receipts')}</b>
       <div style="max-height:24vh;overflow:auto">${[...own,...docs.filter(d=>d.srcOrderId!==po.id)].map(d=>{
         const confirmed=records.some(r=>r.receiptFreight?.receiptId===d.id&&!r.reversedById&&!r.isReversal);
-        return `<label style="display:block;padding:7px"><input type="checkbox" name="rfDoc" value="${esc(d.id)}" ${own.length===1&&own[0]===d?'checked':''}> ${esc(byId(db.purchases,d.srcOrderId).no)} · ${esc(d.no)} · ${esc(d.date)} ${confirmed?freightText('confirmed'):d.freightPending?freightText('pending'):''}</label>`;
+        return `<label style="display:block;padding:7px"><input type="checkbox" name="rfDoc" value="${esc(d.id)}" ${own.length===1&&own[0]===d?'checked':''}> ${esc(byId(db.purchases,d.srcOrderId).no)} · ${esc(d.no)} · ${esc(d.date)} ${confirmed?freightText('confirmed'):(d.freightPending||records.some(r=>r.receiptFreight?.receiptId===d.id))?freightText('pending'):''}</label>`;
       }).join('')}</div>
       ${freightFields()}<input id="rfDate" type="date" value="${today()}">
+      <p>${esc(po.no)} · ${freightText('title')} ${money(total/100)} · ${freightText('due')} ${money(unpaid/100)}</p>
       <h4>${freightText('split')} (CNY)</h4>
-      ${history.map(r=>`<details><summary>${esc(r.no)} · ${esc(r.receiptFreight?.reference||'')} · ${r.receiptFreight?esc(r.receiptFreight.currency)+' '+(r.receiptFreight.originalCents/100).toFixed(2)+' ÷ '+esc(r.receiptFreight.rate):''} · ${r.isReversal?freightText('reversal'):r.reversedById?freightText('reversed'):freightText('confirmed')} · ${money(r.inventoryDelta)} / ${money(r.cogsDelta)}</summary>
+      ${history.map(r=>`<details><summary>${esc(r.no)} · ${esc(r.receiptFreight?.reference||'')} · ${r.receiptFreight?.totalCents&&!r.isReversal&&!r.reversedById?freightText(r.paymentId?'paid':'due'):''} ${r.receiptFreight?esc(r.receiptFreight.currency)+' '+(r.receiptFreight.originalCents/100).toFixed(2)+' ÷ '+esc(r.receiptFreight.rate):''} · ${r.isReversal?freightText('reversal'):r.reversedById?freightText('reversed'):freightText('confirmed')} · ${money(r.inventoryDelta)} / ${money(r.cogsDelta)}</summary>
         ${(r.lines||[]).map(l=>`<p>${esc(l.receiptDocNo)} · ${esc(l.name)} · ${money(l.inventoryDelta)} / ${money(l.cogsDelta)}</p>`).join('')}
-        ${!r.isReversal&&!r.reversedById?`<button class="btn" data-rfvoid="${esc(r.id)}">${freightText('reverse')}</button>`:''}</details>`).join('')}
+        ${r.receiptFreight?.carrierId?`<p>${esc(r.receiptFreight.carrierName)} · ${esc(r.date)} · ${esc(r.settlementDate||'')}</p>`:''}
+        ${r.receiptFreight?.totalCents && r.receiptFreight.carrierId && !r.isReversal && !r.reversedById && can('finance')?`<label class="field"><span>${freightText('account')}</span><select>${freightAccounts()}</select></label>
+        <button class="btn" data-rfsettle="${esc(r.id)}">${freightText(r.paymentId?'refund':'pay')}</button>`:''}
+        ${!r.paymentId&&!r.isReversal&&!r.reversedById?`<button class="btn" data-rfvoid="${esc(r.id)}">${freightText('reverse')}</button>`:''}</details>`).join('')}
       </div><div class="m-foot"><button class="btn primary" id="rfPost">${freightText('post')}</button></div>`,'lg');
     async function submit(btn,id) {
       const date=$('#rfDate').value;
@@ -21551,6 +21582,17 @@ async function receiptFreightModal(po) {
         await reload(); render(); await receiptFreightModal(po);
       } catch(e) { toast(e.message,'error'); btn.disabled=false; }
     }
+    $$('#modal [data-rfsettle]').forEach(btn=>btn.onclick=async()=>{
+      const r=history.find(x=>x.id===btn.dataset.rfsettle),fee=r.receiptFreight;
+      const select=btn.closest('details').querySelector('select'),date=$('#rfDate').value;
+      if (!select.value || !date) return toast(freightText('account'),'error');
+      if (!confirm([btn.textContent,fee.carrierName,fee.reference,fee.currency+' '+(fee.originalCents/100).toFixed(2)+' ÷ '+fee.rate+' = CNY '+(fee.totalCents/100).toFixed(2),select.selectedOptions[0].text,date].join(' · '))) return;
+      btn.disabled=true;
+      try {
+        await api('POST','/api/receipt-freight/'+r.id+'/settle',{action:r.paymentId?'refund':'pay',account:select.value,date,previousId:r.lastSettlementId||''});
+        await reload(); render(); await receiptFreightModal(po);
+      } catch(e) {toast(e.message,'error');btn.disabled=false;}
+    });
     $('#rfPost').onclick=e=>submit(e.currentTarget);
     $$('#modal [data-rfvoid]').forEach(btn=>btn.onclick=()=>submit(btn,btn.dataset.rfvoid));
   } catch(e) { toast(e.message,'error'); }
@@ -21582,7 +21624,7 @@ function purchaseReceiveModal(poId) {
       <label class="field"><span>入库日期</span><input type="date" id="prRecvDate" value="${today()}" max="${today()}"></label>
       <label class="field span2"><span>核销备注</span><input id="prRecvRemark" placeholder="选填，自动写入生成的采购入库单"></label>
     </div>
-    ${canCost() ? `<label class="field"><span>${freightText('title')}</span><select id="rfState"><option value="">${freightText('skip')}</option><option value="pending">${freightText('pending')}</option><option value="confirmed">${freightText('confirmed')}</option></select></label><div id="rfFields" hidden>${freightFields()}</div>` : ''}
+    ${canCost() ? `<label class="field"><span>${freightText('title')}</span><select id="rfState"><option value="">${freightText('skip')}</option><option value="pending">${freightText('pending')}</option>${docApproveOn('in')?`<option disabled>${freightText('approval')}</option>`:`<option value="confirmed">${freightText('confirmed')}</option>`}</select></label><div id="rfFields" hidden>${freightFields()}</div>` : ''}
     <div class="table-wrap" style="max-height:46vh;overflow:auto"><table class="tbl compact"><thead><tr>
       <th style="width:36px"><input type="checkbox" id="prRecvAll" checked></th>
       <th>商品</th><th class="num">计划（基本单位）</th><th class="num">已到</th><th class="num">待到</th>
@@ -22671,7 +22713,7 @@ function orderView(kind, id) {
     </div>
     <div class="ov-pane ov-hidden" data-ov-pane="fulfill">
       ${ovStockDocs.length ? `<h4 style="margin:8px 0">${kind === 'sales' || kind === 'purchaseReturn' ? '出库单' : '入库单'}</h4><table class="tbl compact"><tbody>${ovStockDocs.map(d => {const full=byId(db.stockDocs,d.id);return `<tr><td>${full?`<a class="link" data-act="docView" data-id="${d.id}">${esc(d.no)}</a>`:esc(d.no)}</td><td>${esc(d.date)}</td><td>${badge(d.status)}</td>${d.items?`<td class="num">${sum(d.items,x=>x.qty)}</td>`:''}<td><div class="ops">${full?tbtn('查看','docView',d.id)+(can('inv.print')?tbtn('打印','docPrint',d.id):''):''}</div></td></tr>`;}).join('')}</tbody></table>` : '<div class="sub-t" style="padding:8px 0">暂无关联出入库单</div>'}
-      ${kind === 'purchase' && canCost() && o.status !== '已作废' ? `<div style="margin-top:12px"><div class="line-head"><b>运输费用 / 分段运费</b><span class="sub-t" style="margin-left:8px;margin-right:auto">${(o.freightLegSummary || []).length ? (o.freightLegSummary || []).map(x => `${esc(x.stageLabel || x.stage)} ${money(x.amount)}`).join(' · ') + `（合计 ${money(o.landedCost || 0)}）` : (o.landedCost > 0 ? `历史合并运费 ${money(o.landedCost)}` : '尚未登记分段运费')}${o.landedCostAdjusted ? ` · 补差 ${money(o.landedCostAdjusted)}` : ''}</span><button class="btn sm" id="poFreightBtn">${o.batchId ? '管理本批分段运费' : '登记 / 管理分段运费'}</button>${o.status === '已入库' || (o.items || []).some(x => (x.fulfilledQty || 0) > 0) ? '<button class="btn sm" id="poReceiptFee">'+freightText('title')+'</button><button class="btn sm" id="poLcaBtn"  style="margin-left:6px">入库后补运费差额</button>' : ''}</div></div>` : ''}
+      ${kind === 'purchase' && canCost() && o.status !== '已作废' ? `<div style="margin-top:12px"><div class="line-head"><b>运输费用 / 分段运费</b>${freightStatus(o)}<span class="sub-t" style="margin-left:8px;margin-right:auto">${(o.freightLegSummary || []).length ? (o.freightLegSummary || []).map(x => `${esc(x.stageLabel || x.stage)} ${money(x.amount)}`).join(' · ') + `（合计 ${money(o.landedCost || 0)}）` : (o.landedCost > 0 ? `历史合并运费 ${money(o.landedCost)}` : '尚未登记分段运费')}${o.landedCostAdjusted ? ` · 补差 ${money(o.landedCostAdjusted)}` : ''}</span><button class="btn sm" id="poFreightBtn">${o.batchId ? '管理本批分段运费' : '登记 / 管理分段运费'}</button>${o.status === '已入库' || (o.items || []).some(x => (x.fulfilledQty || 0) > 0) ? '<button class="btn sm" id="poReceiptFee">'+freightText('title')+'</button><button class="btn sm" id="poLcaBtn"  style="margin-left:6px">入库后补运费差额</button>' : ''}</div></div>` : ''}
       ${kind === 'sales' ? shipBlock('sales', o, o.status !== '已作废') : ''}
       ${(kind === 'sales' || kind === 'salesReturn') ? deliveryBlock(kind, o, o.status !== '已作废') : ''}
     </div>
@@ -22790,8 +22832,8 @@ function orderView(kind, id) {
       data: { estimatedFreight: +(Number(o.landedCost) || 0).toFixed(2), currentTargetFreight: curTarget, actualFreight: curTarget, date: today(), note: '' },
       fields: [
         { n: 'estimatedFreight', l: '原预估运费（CNY）', type: 'number', disabled: 1 },
-        { n: 'currentTargetFreight', l: '当前已确认目标运费（CNY）', type: 'number', disabled: 1 },
-        { n: 'actualFreight', l: '实际最终运费（CNY）', type: 'number', req: 1 },
+        { n: 'currentTargetFreight', l: freightText('target')+' · '+freightText('confirmed')+' (CNY)', type: 'number', disabled: 1 },
+        { n: 'actualFreight', l: freightText('target')+' (CNY)', type: 'number', req: 1 },
         { n: 'date', l: '调整日期', type: 'date', req: 1 },
         { n: 'note', l: '补差说明（如海运涨价 650→945）', span: 1 },
       ],
@@ -38156,17 +38198,63 @@ function uxReportMonths(from,to){if(!from||!to||from>to)return [];const out=[],d
 function uxReportDrill(orders,title){openModal(modalHead(title)+'<div class="m-body"><p>共 '+orders.length+' 张，合计 '+money(sum(orders,orderTotal))+'</p><table class="tbl"><thead><tr><th>单号</th><th>日期</th><th>往来单位</th><th>金额</th></tr></thead><tbody>'+orders.map(o=>{const kind=(db.purchases||[]).some(p=>p.id===o.id)?'purchase':(db.salesReturns||[]).some(p=>p.id===o.id)?'salesReturn':'sales';return `<tr><td><button class="tbtn" data-act="orderView" data-id="${kind}|${o.id}">${esc(o.no)}</button></td><td>${esc(o.date)}</td><td>${esc(partyName(kind,o))}</td><td>${money(orderTotal(o))}</td></tr>`;}).join('')+'</tbody></table></div>','lg');}
 function uxSplitCents(total,weights){if(!Number.isSafeInteger(total)||total<0||weights.some(w=>!Number.isSafeInteger(w)||w<0))throw new Error('金额超出精确范围');const denominator=weights.reduce((a,w)=>a+BigInt(w),0n);if(!denominator)return weights.map(()=>0);const parts=weights.map((w,i)=>{const n=BigInt(total)*BigInt(w);return {i,value:Number(n/denominator),remainder:n%denominator};});let left=total-parts.reduce((a,p)=>a+p.value,0);for(const p of [...parts].sort((a,b)=>a.remainder===b.remainder?a.i-b.i:a.remainder>b.remainder?-1:1)){if(left<=0)break;p.value++;left--;}return parts.map(p=>p.value);}
 function uxProcurementRows(orders,returns,from,to,group){const map=new Map();for(const [docs,sign]of [[orders,1],[returns,-1]])for(const o of docs){if(o.status==='已作废'||o.date<from||o.date>to)continue;const raw=o.items.map(i=>i.tax?.grossCents??Math.round((i.qty*i.price-(i.lineDiscount||0))*100)),discounts=uxSplitCents(o.taxSummary?0:Math.round((o.discount||0)*100),raw);o.items.forEach((i,k)=>{const id=group==='supplier'?o.supplierId:i.productId,row=map.get(id)||{id,qty:0,cents:0,orders:new Set()};row.qty+=sign*i.qty;row.cents+=sign*(raw[k]-discounts[k]);row.orders.add(o.id);map.set(id,row);});}return [...map.values()].map(r=>({...r,qty:+r.qty.toFixed(4),amount:r.cents/100,average:r.qty?r.cents/100/r.qty:null,orders:r.orders.size}));}
+function applyFreightMovements(rows,movements,purchases,group) {
+  const byKey=new Map(rows.map(row=>[row.id,row]));
+  const vendors=new Map(purchases.map(o=>[o.id,o.supplierId]));
+  for (const entry of movements) {
+    for (const line of entry.lines||[]) {
+      const id=group==='supplier'?vendors.get(entry.purchaseId):line.productId;
+      if (!byKey.has(id)) {
+        const row={id,qty:0,cents:0,amount:0,average:null,orders:0};
+        rows.push(row);
+        byKey.set(id,row);
+      }
+      const row=byKey.get(id),field=entry.receiptFreight?'carrierCost':'adjustment';
+      row[field]=(row[field]||0)+Math.round(line.delta*100);
+    }
+  }
+  const totals={base:0,adjustment:0,carrierCost:0,landed:0};
+  for(const row of rows){
+    row.base=row.cents;
+    row.adjustment??=0;
+    row.carrierCost??=0;
+    row.landed=row.base+row.adjustment+row.carrierCost;
+    for(const key of Object.keys(totals))totals[key]+=row[key];
+  }
+  return totals;
+}
 function uxProcurementReport(){if(!canCost()||isPersonalRpt()||!can('purchase'))return toast('采购分析需要采购、全部统计报表及查看成本权限','error');const f=ui.uxProcurementRange||{from:monthKey(today())+'-01',to:today(),group:'product'};ui.uxProcurementRange=f;const days=Math.round((new Date(f.to+'T00:00:00Z')-new Date(f.from+'T00:00:00Z'))/86400000)+1,date=n=>new Date(new Date(f.from+'T00:00:00Z').getTime()-n*86400000).toISOString().slice(0,10),prevFrom=date(days),prevTo=date(1),rows=uxProcurementRows(db.purchases,db.purchaseReturns,f.from,f.to,f.group),prev=uxProcurementRows(db.purchases,db.purchaseReturns,prevFrom,prevTo,f.group),name=r=>f.group==='supplier'?((byId(db.suppliers,r.id)||byId(db.customers||[],r.id))?.name||'已删除供应商'):prodLabel(prodOf(r.id));
  for(const r of prev)if(!rows.some(x=>x.id===r.id))rows.push({id:r.id,qty:0,cents:0,amount:0,average:null,orders:0});
- $('#view').innerHTML=pageHead('采购分析','金额含已分摊运杂费、扣退货；数量和均价按商品基本单位展示，供应商汇总不混加不同单位')+rptTabs()+'<div class="card"><div class="toolbar"><input type="date" id="uxPf" value="'+f.from+'"><input type="date" id="uxPt" value="'+f.to+'"><select id="uxPg"><option value="product">按商品</option><option value="supplier">按供应商</option></select><button class="btn" id="uxPexport">导出</button></div><div id="list-uxProcurement"></div></div>';$('#uxPg').value=f.group;const columns=[{t:f.group==='supplier'?'供应商':'商品',r:r=>esc(name(r))},...(f.group==='product'?[{t:'净采购数量（基本单位）',r:r=>num(r.qty)}]:[]),{t:'净采购金额',r:r=>money(r.amount)},{t:'上个等长期间金额',r:r=>money(prev.find(x=>x.id===r.id)?.amount||0)},{t:'金额变化',r:r=>money(r.amount-(prev.find(x=>x.id===r.id)?.amount||0))},...(f.group==='product'?[{t:'平均基本单位价',r:r=>r.average==null?'—':money(r.average)}]:[]),{t:'单据数',r:r=>r.orders}];mountList('uxProcurement',{rows:()=>rows,columns,search:r=>name(r)});for(const id of ['uxPf','uxPt','uxPg'])$('#'+id).onchange=()=>{const from=$('#uxPf').value,to=$('#uxPt').value;if(!from||!to||from>to)return toast('日期区间不正确','error');ui.uxProcurementRange={from,to,group:$('#uxPg').value};render();};$('#uxPexport').onclick=()=>exportCSV('采购分析',columns.map(c=>c.t),rows.map(r=>[name(r),...(f.group==='product'?[r.qty]:[]),r.amount,prev.find(x=>x.id===r.id)?.amount||0,r.amount-(prev.find(x=>x.id===r.id)?.amount||0),...(f.group==='product'?[r.average??'']:[]),r.orders]));
+ $('#view').innerHTML=pageHead('采购分析','金额含已分摊运杂费、扣退货；数量和均价按商品基本单位展示，供应商汇总不混加不同单位')+rptTabs()+'<div class="card"><div class="toolbar"><input type="date" id="uxPf" value="'+f.from+'"><input type="date" id="uxPt" value="'+f.to+'"><select id="uxPg"><option value="product">按商品</option><option value="supplier">按供应商</option></select><button class="btn" id="uxPexport">导出</button></div><div id="list-uxProcurement"></div></div>';$('#uxPg').value=f.group;const columns=[{t:f.group==='supplier'?'供应商':'商品',r:r=>esc(name(r))},...(f.group==='product'?[{t:'净采购数量（基本单位）',r:r=>num(r.qty)}]:[]),{t:'净采购金额',r:r=>money(r.amount)},{t:'上个等长期间金额',r:r=>money(prev.find(x=>x.id===r.id)?.amount||0)},{t:'金额变化',r:r=>money(r.amount-(prev.find(x=>x.id===r.id)?.amount||0))},...(f.group==='product'?[{t:'平均基本单位价',r:r=>r.average==null?'—':money(r.average)}]:[]),{t:'单据数',r:r=>r.orders}];const mount=()=>mountList('uxProcurement',{rows:()=>rows,columns,search:r=>name(r)});
+ mount();for(const id of ['uxPf','uxPt','uxPg'])$('#'+id).onchange=()=>{const from=$('#uxPf').value,to=$('#uxPt').value;if(!from||!to||from>to)return toast('日期区间不正确','error');ui.uxProcurementRange={from,to,group:$('#uxPg').value};render();};const original=r=>[name(r),...(f.group==='product'?[r.qty]:[]),r.amount,prev.find(x=>x.id===r.id)?.amount||0,r.amount-(prev.find(x=>x.id===r.id)?.amount||0),...(f.group==='product'?[r.average??'']:[]),r.orders];
+ const button=$('#uxPexport');
+ button.onclick=()=>exportCSV('采购分析',columns.map(c=>c.t),rows.map(original));
+ if (!$('#view').querySelector?.('#list-uxProcurement')) return;
+ button.disabled=true;
+
  const panel=document.createElement('section');
  panel.className='card';
  $('#view').append(panel);
  api('GET','/api/landed-cost-adjustments').then(records=>{
-   const rows=records.filter(r=>r.receiptFreight && r.date>=f.from && r.date<=f.to);
-   panel.innerHTML=`<h3>${freightText('title')} · ${freightText('split')} (CNY)</h3>
-     ${rows.map(r=>`<p>${esc(r.date)} · <a class="link" data-act="orderView" data-id="purchase|${esc(r.purchaseId)}">${esc(r.purchaseNo)}</a> · ${esc(r.no)} · ${esc(r.receiptFreight.reference)} · ${money(r.inventoryDelta)} / ${money(r.cogsDelta)}</p>`).join('')}
-     <b>Σ ${money(sum(rows,r=>r.inventoryDelta))} / ${money(sum(rows,r=>r.cogsDelta))}</b>`;
+   if (!panel.isConnected) return;
+   const movements=records.filter(r=>r.status!=='已作废' && r.date>=f.from && r.date<=f.to);
+   const totals=applyFreightMovements(rows,movements,db.purchases,f.group);
+   const keys=['adjustment','carrierCost','landed'];
+   columns.find(c=>c.t==='净采购金额').t=freightText('baseline');
+   for(const key of keys) columns.push({t:freightText(key),r:r=>money(r[key]/100)});
+   mount();
+   const summary=[freightText('baseline'),...keys.map(freightText)];
+   const values=[totals.base,...keys.map(key=>totals[key])].map(x=>x/100);
+   button.onclick=()=>exportCSV('采购分析',columns.map(c=>c.t),[
+     ...rows.map(r=>[...original(r),...keys.map(key=>r[key]/100)]),
+     ['Σ CNY',...(f.group==='product'?['']:[]),values[0],'','',...(f.group==='product'?['']:[]),'',...values.slice(1)],
+     [freightText('basis')]
+   ]);
+   button.disabled=false;
+   panel.innerHTML=`<p>${freightText('basis')}</p>
+     <b>${summary.map((label,i)=>label+' '+money(values[i])).join(' · ')}</b>
+     <h3>${freightText('split')} (CNY)</h3>
+     ${movements.map(r=>`<p>${esc(r.date)} · <a class="link" data-act="orderView" data-id="purchase|${esc(r.purchaseId)}">${esc(r.purchaseNo)}</a> · ${esc(r.no)} · ${esc(r.receiptFreight?.reference||freightText('adjustment'))} · ${money(r.inventoryDelta)} / ${money(r.cogsDelta)}</p>`).join('')}`;
  }).catch(e=>{panel.textContent=e.message;});
 
 }
