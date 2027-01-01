@@ -3115,6 +3115,7 @@ const partyDueByCurrency = (kind, pid) => {
   }
   for (const o of (db[C.db] || [])) {
     if (o.status === '已作废' || (pid && o[C.partyKey] !== pid)) continue;
+    if (kind==='purchase' && o.supplierFreightDueCents) add('CNY',o.supplierFreightDueCents/100);
     const u = unpaidOf(kind, o);
     if (Math.abs(u) >= 0.005) add(typeof currencyFor === 'function' ? currencyFor(kind, o) : (o.currency || defCur), u);
   }
@@ -3308,7 +3309,7 @@ function grainUnlinkedDocs(type) {
 }
 const repairUnpaid = r => r && r.status !== '已作废' ? Math.max(0, +((+r.totalAmount || 0) - (+r.paid || 0)).toFixed(2)) : 0;
 const repairPartyDue = pid => +sum((db.repairOrders || []).filter(r => r.status !== '已作废' && (!pid ? true : r.customerId === pid)), repairUnpaid).toFixed(2);
-const partyDue = (kind, pid) => { const C = ORD[kind], openNet = typeof partyOpeningNetBalance === 'function' ? partyOpeningNetBalance(kind, pid) : (pid ? (+((byId(db[C.party], pid) || {}).openingBalance) || 0) : sum(db[C.party], p => +p.openingBalance || 0)); return +(openNet + sum(db[C.db].filter(o => o.status !== '已作废' && (!pid || o[C.partyKey] === pid)), o => unpaidOf(kind, o)) - retUnpaid(kind, pid) - unappliedParty(kind, pid) + grainPartyDue(kind, pid) + (kind === 'sales' ? (typeof grainInCurrency === 'function' ? grainInCurrency('sales', repairPartyDue(pid)) : repairPartyDue(pid)) : 0)).toFixed(2); };
+const partyDue = (kind, pid) => { const C = ORD[kind], openNet = typeof partyOpeningNetBalance === 'function' ? partyOpeningNetBalance(kind, pid) : (pid ? (+((byId(db[C.party], pid) || {}).openingBalance) || 0) : sum(db[C.party], p => +p.openingBalance || 0)); return +(openNet + sum(db[C.db].filter(o => o.status !== '已作废' && (!pid || o[C.partyKey] === pid)), o => unpaidOf(kind, o)+(kind==='purchase'?(o.supplierFreightDueCents||0)/100:0)) - retUnpaid(kind, pid) - unappliedParty(kind, pid) + grainPartyDue(kind, pid) + (kind === 'sales' ? (typeof grainInCurrency === 'function' ? grainInCurrency('sales', repairPartyDue(pid)) : repairPartyDue(pid)) : 0)).toFixed(2); };
 const isSalesKind = kind => kind === 'sales' || kind === 'salesReturn';
 const lineDoneQty = (kind, o, i) => {
   if (i.fulfilledQty != null) return +i.fulfilledQty || 0;
@@ -4683,9 +4684,9 @@ function pageDashboard() {
     } else if (ck === 'payable' && canPayCard) {
       const vp = (db.purchases || []).filter(o => !['已作废', '待审核', '已驳回'].includes(o.status));
       const payRes = (typeof partyDueByCurrency === 'function' && (can('parties') || can('finance'))) ? partyDueByCurrency('purchase') : null;
-      const payAmt = sum(vp, o => typeof unpaidOf === 'function' ? unpaidOf('purchase', o) : 0);
+      const payAmt = sum(vp, o => typeof unpaidOf === 'function' ? unpaidOf('purchase', o)+(o.supplierFreightDueCents||0)/100 : 0);
       const payText = payRes ? formatMultiCurrencyDue(payRes, { compact: true, defaultCur: 'CNY' }) : globalCnyMoneyK(payAmt);
-      const paySub = payRes && payRes.isMultiCurrency ? '按原币分列' : `${vp.filter(o => (typeof unpaidOf === 'function' ? unpaidOf('purchase', o) : 0) > 0).length} 笔未结清`;
+      const paySub = payRes && payRes.isMultiCurrency ? '按原币分列' : `${vp.filter(o => (typeof unpaidOf === 'function' ? unpaidOf('purchase', o)+(o.supplierFreightDueCents||0)/100 : 0) > 0).length} 笔未结清`;
       kpiCards.push(kpi('应付账款', showMoney ? payText : DASH_MASK, 'wallet', 'red', showMoney ? `<div class="trend"><span>${paySub}</span></div>` : '<div class="trend"><span>金额已隐藏</span></div>'));
     } else if (['plan_submitted_lines', 'purchase_receipt_docs', 'plan_pending_lines', 'plan_completion_rate', 'stock_sku_count', 'plan_overdue_lines'].includes(ck) && (canInvCard || canPurCard || isAdmin())) {
       const sumK = (typeof _dashPlanSum === 'object' && _dashPlanSum && _dashPlanSum.data && _dashPlanSum.data.kpis) || null;
@@ -5024,9 +5025,9 @@ function renderCommandCenterDashboard(env) {
     } else if (ck === 'payable' && canPayCard) {
       const vp = (db.purchases || []).filter(o => !['已作废', '待审核', '已驳回'].includes(o.status));
       const payRes = (typeof partyDueByCurrency === 'function' && (can('parties') || can('finance'))) ? partyDueByCurrency('purchase') : null;
-      const payAmt = sum(vp, o => typeof unpaidOf === 'function' ? unpaidOf('purchase', o) : 0);
+      const payAmt = sum(vp, o => typeof unpaidOf === 'function' ? unpaidOf('purchase', o)+(o.supplierFreightDueCents||0)/100 : 0);
       const payText = payRes ? formatMultiCurrencyDue(payRes, { compact: true, defaultCur: 'CNY' }) : globalCnyMoneyK(payAmt);
-      const paySub = payRes && payRes.isMultiCurrency ? '按原币分列' : `${vp.filter(o => (typeof unpaidOf === 'function' ? unpaidOf('purchase', o) : 0) > 0).length} 笔未结清`;
+      const paySub = payRes && payRes.isMultiCurrency ? '按原币分列' : `${vp.filter(o => (typeof unpaidOf === 'function' ? unpaidOf('purchase', o)+(o.supplierFreightDueCents||0)/100 : 0) > 0).length} 笔未结清`;
       kpis.push(ccKpi('应付账款', showMoney ? payText : DASH_MASK, showMoney ? paySub : '金额已隐藏保护', 'wallet', 'k-red'));
     } else if (['plan_submitted_lines', 'purchase_receipt_docs', 'plan_pending_lines', 'plan_completion_rate', 'stock_sku_count', 'plan_overdue_lines'].includes(ck) && (canInvCard || canPurCard || isAdmin())) {
       const sumK = (typeof _dashPlanSum === 'object' && _dashPlanSum && _dashPlanSum.data && _dashPlanSum.data.kpis) || null;
@@ -12120,8 +12121,8 @@ function statementPayMeta(kind, o) {
   const maxDate = arr => arr.filter(Boolean).sort().slice(-1)[0] || '';
   if (kind === 'sales' || kind === 'purchase') {
     const isSale = kind === 'sales';
-    const total = +orderTotal(o).toFixed(2);
-    const paid = +(o[isSale ? 'received' : 'paid'] || 0).toFixed(2);
+    const total = +(orderTotal(o)+(o.supplierFreightCents||0)/100).toFixed(2);
+    const paid = +((o[isSale ? 'received' : 'paid'] || 0)+((o.supplierFreightCents||0)-(o.supplierFreightDueCents||0))/100).toFixed(2);
     const unpaid = Math.max(0, +(total - paid).toFixed(2));
     const state = total > 0 && unpaid <= 0.001 ? 'paid' : paid > 0.001 ? 'partial' : 'unpaid';
     const label = isSale
@@ -12129,6 +12130,7 @@ function statementPayMeta(kind, o) {
       : (state === 'paid' ? '已付款' : state === 'partial' ? '部分付款' : '未付款');
     const finCats = isSale ? ['销售收款', '销售定金', '销售收款(核销)'] : ['采购付款', '采购付款(核销)'];
     const finDates = (db.finance || []).filter(f => f.ref === o.no && finCats.includes(f.category)).map(f => String(f.date || '').slice(0, 10));
+    for(const e of o.supplierFreightEntries||[])if(e.payment && e.cents<0)finDates.push(e.date);
     const ppDates = (db.partyPayments || [])
       .filter(p => p.partyType === (isSale ? 'customer' : 'supplier') && ppAllocs(p).some(a => a.orderId === o.id || (a.no && a.no === o.no)))
       .map(p => String(p.date || '').slice(0, 10));
@@ -12482,7 +12484,8 @@ function statementData(name, from, to, priceBy, dateBy = 'order', payFilter = 'a
       const openAppliedAcc = (!openAmbiguous && accCur === openCur) ? partyOpenApplied : 0;
       const openRemAcc = (!openAmbiguous && accCur === openCur) ? partyOpenRem : 0;
       const unappliedAcc = +sum(pps, typeof ppRemaining === 'function' ? ppRemaining : (p => Math.max(0, (+p.amount || 0) - sum((typeof ppAllocs === 'function' ? ppAllocs(p) : []), a => +a.amount || 0)))).toFixed(2);
-      const open = openBal + sum(orders.filter(o => o._d < from), o=>o._amount) + sum(repairsAll.filter(r => r.date < from), r => +r.totalAmount || 0) - sum(pays.filter(f => f.date < from), f => f.amount) - sum(repairPays.filter(f => f.date < from), f => +f.amount || 0) + sum(repairRefunds.filter(f => f.date < from), f => +f.amount || 0) - sum(pps.filter(p => p.date < from), p => +p.amount || 0) - sum(rets.filter(o => o._d < from), o=>o._amount) + sum(refunds.filter(f => f.date < from), f => f.amount);
+      const lateFees=kind==='purchase'?ordersAll.flatMap(o=>(o.supplierFreightEntries||[]).map(e=>({...e,orderId:o.id,refNo:o.no}))):[];
+      const open = openBal + sum(lateFees.filter(e=>e.date<from),e=>e.cents/100) + sum(orders.filter(o => o._d < from), o=>o._amount) + sum(repairsAll.filter(r => r.date < from), r => +r.totalAmount || 0) - sum(pays.filter(f => f.date < from), f => f.amount) - sum(repairPays.filter(f => f.date < from), f => +f.amount || 0) + sum(repairRefunds.filter(f => f.date < from), f => +f.amount || 0) - sum(pps.filter(p => p.date < from), p => +p.amount || 0) - sum(rets.filter(o => o._d < from), o=>o._amount) + sum(refunds.filter(f => f.date < from), f => f.amount);
       const inP = x => (x._d || x.date) >= from && (x._d || x.date) <= to;
       const repairFeeDesc = r => {
         const ps = [];
@@ -12519,14 +12522,17 @@ function statementData(name, from, to, priceBy, dateBy = 'order', payFilter = 'a
         }
         return [{ date: p.date, orderDate: String(p.date || '').slice(0, 10), stockDate: '', orderKind: '', orderId: '', isOrderRow: false, no: '往来款', refNo: '', text: baseText, add: 0, sub: +p.amount || 0, _ord: 3, payMeta: null, invMeta: null }];
       });
-      const evAll = [...orders.filter(inP).map(o => ({date:o._d, orderDate:o._orderDate || String(o.date || '').slice(0, 10), stockDate:o._stockDate || '', orderKind:kind, orderId:o.id, isOrderRow:true, no:o.no, refNo:o._refNo || '', text:C.doc, add:o._amount, sub:0, _ord:0, payMeta:_payMeta(kind, o), invMeta:_invMeta(kind, o)})),
+      const evAll = [...lateFees.filter(inP).map(e=>({date:e.date,orderDate:e.date,stockDate:'',orderKind:kind,
+        orderId:e.orderId,isOrderRow:false,no:e.no,refNo:e.refNo,text:(e.payment?(e.cents>0?'采购运费退款':'采购运费付款'):(e.cents>0?'供应商补收运费':'运费冲销'))+' · '+e.reference,
+        add:Math.max(0,e.cents)/100,sub:Math.max(0,-e.cents)/100,_ord:1.5,feeSeq:e.seq,payMeta:null,invMeta:null})),
+        ...orders.filter(inP).map(o => ({date:o._d, orderDate:o._orderDate || String(o.date || '').slice(0, 10), stockDate:o._stockDate || '', orderKind:kind, orderId:o.id, isOrderRow:true, no:o.no, refNo:o._refNo || '', text:C.doc, add:o._amount, sub:0, _ord:0, payMeta:_payMeta(kind, o), invMeta:_invMeta(kind, o)})),
         ...repairsAll.filter(inP).map(r => ({date:r.date, orderDate:String(r.date || '').slice(0, 10), stockDate:repairStockDate(r), orderKind:'repair', orderId:r.id, isOrderRow:true, no:r.no, refNo:r.stockDocNo || '', text:repairFeeDesc(r), add:+r.totalAmount || 0, sub:0, _ord:0, payMeta:_payMeta('repair', r), invMeta:null})),
         ...pays.filter(inP).map(f => { const refOrd = orderByNo.get(f.ref); return {date:f.date, orderDate:String(f.date || '').slice(0, 10), stockDate:'', orderKind:refOrd ? kind : '', orderId:refOrd ? refOrd.id : '', isOrderRow:false, no:f.ref, refNo:'', text:C.payWord + '（' + acctName(f) + '）', add:0, sub:f.amount, _ord:2, payMeta:null, invMeta:null}; }),
         ...repairPays.filter(inP).map(f => { const refRep = repairByNo.get(f.ref); return {date:f.date, orderDate:String(f.date || '').slice(0, 10), stockDate:'', orderKind:refRep ? 'repair' : '', orderId:refRep ? refRep.id : '', isOrderRow:false, no:f.ref, refNo:'', text:'维修收款（' + acctName(f) + '）', add:0, sub:+f.amount || 0, _ord:2, payMeta:null, invMeta:null}; }),
         ...repairRefunds.filter(inP).map(f => { const refRep = repairByNo.get(f.ref); return {date:f.date, orderDate:String(f.date || '').slice(0, 10), stockDate:'', orderKind:refRep ? 'repair' : '', orderId:refRep ? refRep.id : '', isOrderRow:false, no:f.ref, refNo:'', text:'维修退款（' + acctName(f) + '）', add:+f.amount || 0, sub:0, _ord:4, payMeta:null, invMeta:null}; }),
         ...ppEvRows,
         ...rets.filter(inP).map(o => ({date:o._d, orderDate:o._orderDate || String(o.date || '').slice(0, 10), stockDate:o._stockDate || '', orderKind:kind + 'Return', orderId:o.id, isOrderRow:true, no:o.no, refNo:o._refNo || '', text:R.doc, add:0, sub:o._amount, _ord:1, payMeta:null, invMeta:_invMeta(kind + 'Return', o)})),
-        ...refunds.filter(inP).map(f => { const refRet = retByNo.get(f.ref); return {date:f.date, orderDate:String(f.date || '').slice(0, 10), stockDate:'', orderKind:refRet ? (kind + 'Return') : '', orderId:refRet ? refRet.id : '', isOrderRow:false, no:f.ref, refNo:'', text:(pendingRetNos.has(f.ref) ? '预退款（退货未过账 · ' : '退款（') + acctName(f) + '）', add:f.amount, sub:0, _ord:4, payMeta:null, invMeta:null}; })].sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || (a._ord - b._ord) || String(a.no || '').localeCompare(String(b.no || '')) || String(a.refNo || '').localeCompare(String(b.refNo || '')));
+        ...refunds.filter(inP).map(f => { const refRet = retByNo.get(f.ref); return {date:f.date, orderDate:String(f.date || '').slice(0, 10), stockDate:'', orderKind:refRet ? (kind + 'Return') : '', orderId:refRet ? refRet.id : '', isOrderRow:false, no:f.ref, refNo:'', text:(pendingRetNos.has(f.ref) ? '预退款（退货未过账 · ' : '退款（') + acctName(f) + '）', add:f.amount, sub:0, _ord:4, payMeta:null, invMeta:null}; })].sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || (a._ord - b._ord) || ((a.feeSeq||0)-(b.feeSeq||0)) || String(a.no || '').localeCompare(String(b.no || '')) || String(a.refNo || '').localeCompare(String(b.refNo || '')));
       let bal = open; evAll.forEach(e => { bal += e.add - e.sub; e.bal = bal; });
       const ev = payFilter === 'all' ? evAll : evAll.filter(e => e.payMeta && _matchPay(e.payMeta, payFilter));
       const filtSeen = new Set();
@@ -21494,14 +21500,23 @@ function freightStatus(o) {
 function freightText(key) {
   const labels = {
     "carrierCost": "新增第三方运费",
-    "title": "新增第三方运费",
+    "title": "入库补录运费",
+    "supplierCost": "供应商补收运费",
+    "nature": "费用性质",
+    "original": "原单已计运费",
+    "bill": "账单行原币总额",
+    "share": "本次入库分摊原币",
+    "orderShare": "本单分摊原币",
+    "supplierDue": "供应商运费未付",
+    "combined": "含补录运费未付合计",
+    "additional": "仅补录未计入原单的差额",
     "skip": "沿用原单",
     "pending": "运费待确认",
     "confirmed": "运费已确认",
     "ref": "唯一账单行号（含运输段）",
     "amount": "按采购金额",
     "qty": "按数量",
-    "hint": "只填未计入原单的新增费用，零表示确认免费。不增加供应商应付。",
+    "hint": "供应商补收计入应付账款，独立运输计入其他应付款。零表示本次无新增费用。",
     "receipts": "勾选共同承担费用的入库单",
     "carrier": "承运方（供应商档案）",
     "terms": "运费结算状态",
@@ -21511,7 +21526,7 @@ function freightText(key) {
     "refund": "登记整单退款",
     "account": "资金账户",
     "tax": "全额计入成本，无进项抵扣",
-    "target": "原单运费目标（不含新增第三方费用）",
+    "target": "原单运费目标（不含入库补录费用）",
     "approval": "审核通过后再确认金额",
     "baseline": "净采购金额（原口径）",
     "adjustment": "原单运费补差",
@@ -21529,28 +21544,61 @@ function freightText(key) {
 function freightAccounts() {
   return '<option value="">—</option>'+acctOpts().map(([id,name])=>`<option value="${esc(id)}">${esc(name)}</option>`).join('');
 }
-function freightFields() {
+function freightFields(po) {
   const cur=salesCurrency(), rate=db.settings.currency?.rate ?? db.settings.currency?.cnyToPhp;
   return `<div class="form-grid">
-    <label class="field"><span>${freightText('title')}</span><select id="rfCurrency"><option>CNY</option>${cur!=='CNY'&&rate?`<option value="${esc(cur)}">${esc(cur)} (1 CNY = ${esc(rate)} ${esc(cur)})</option>`:''}</select><input id="rfAmount"  required type="number" min="0" step="0.01"></label>
+    <label class="field"><span>${freightText('nature')}</span><select id="rfPayee" data-supplier="${esc(po.supplierId)}">
+      <option value="">—</option><option value="supplier">${freightText('supplierCost')} · ${esc(partyName('purchase',po))}</option>
+      <option value="carrier">${freightText('carrierCost')}</option></select></label>
+    <div class="field"><span>${freightText('original')} · ${esc(po.no)}</span><b>${money((po.confirmedFreightTargetCents??Math.round(((+po.landedCost||0)+(+po.landedCostAdjusted||0))*100))/100)}</b></div>
+    <label class="field"><span>${freightText('bill')}</span><select id="rfCurrency"><option>CNY</option>${cur!=='CNY'&&rate?`<option value="${esc(cur)}">${esc(cur)} (1 CNY = ${esc(rate)} ${esc(cur)})</option>`:''}</select><input id="rfAmount"  required type="number" min="0" step="0.01"></label>
     <label class="field"><span>${freightText('ref')}</span><input id="rfRef" required maxlength="100"></label>
     <label class="field"><span>${globalThis.XerpI18n?.text('分摊方式')||'分摊方式'}</span><select id="rfMethod"><option value="qty">${freightText('qty')}</option><option value="amount">${freightText('amount')}</option></select></label>
     <label class="field"><span>${freightText('carrier')}</span><select id="rfCarrier"><option value="">—</option>${(db.suppliers||[]).filter(x=>!x.off).map(x=>`<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></label>
     <label class="field"><span>${freightText('terms')}</span><select id="rfTerms"><option value="">—</option><option value="due">${freightText('due')}</option>${can('finance')?`<option value="paid">${freightText('paid')}</option>`:''}</select></label>
     ${can('finance')?`<label class="field"><span>${freightText('account')}</span><select id="rfAccount">${freightAccounts()}</select></label>`:''}
+    <label id="rfExtraLabel" hidden><input type="checkbox" id="rfExtra"> ${freightText('additional')}</label>
     <label><input type="checkbox" id="rfTax"> ${freightText('tax')}</label>
     <p class="sub-t">${freightText('hint')}</p></div>`;
 }
+function bindFreightFields() {
+  const selector=$('#rfPayee');
+  if(!selector)return;
+  selector.onchange=()=>{
+    const supplier=selector.value==='supplier';
+    $('#rfExtraLabel').hidden=!supplier;
+    $('#rfExtra').checked=false;
+    $('#rfCarrier').closest('label').hidden=supplier;
+    $('#rfCurrency').disabled=supplier;
+    if (supplier) $('#rfCurrency').value='CNY';
+  };
+}
 function freightInput() {
-  return {carrierId:$('#rfCarrier').value,settlement:$('#rfTerms').value,account:$('#rfAccount')?.value,
+  const selector=$('#rfPayee'),supplier=selector.value==='supplier';
+  return {payee:selector.value||($('#rfAmount').value!=='' && Number($('#rfAmount').value)===0?'carrier':''),amountMode:$('#rfExtra').checked?'additional':'',
+    carrierId:supplier?selector.dataset.supplier:$('#rfCarrier').value,settlement:$('#rfTerms').value,account:$('#rfAccount')?.value,
     taxPolicy:$('#rfTax').checked?'noDeduction':'',reference:$('#rfRef').value.trim(),amount:$('#rfAmount').value,currency:$('#rfCurrency').value,rate:db.settings.currency?.rate ?? db.settings.currency?.cnyToPhp,method:$('#rfMethod').value};
 }
 async function receiptFreightModal(po) {
   try {
+    po=byId(db.purchases,po.id)||po;
     const records=await api('GET','/api/landed-cost-adjustments');
     const docs=db.stockDocs.filter(d=>d.dir==='in' && d.status==='正常' && byId(db.purchases,d.srcOrderId));
     const own=docs.filter(d=>d.srcOrderId===po.id);
     const history=records.filter(r=>r.purchaseId===po.id);
+    const assigned=new Map();
+    for(const r of history) {
+      const f=r.receiptFreight;
+      if(f && !r.isReversal && f.shareOriginalCents!=null) assigned.set(f.groupId,(assigned.get(f.groupId)||0)+f.shareOriginalCents);
+    }
+    function billSummary(r) {
+      const f=r.receiptFreight;
+      if(!f)return freightText('adjustment');
+      const fmt=cents=>esc(f.currency)+' '+(cents/100).toFixed(2);
+      return freightText(f.payee==='supplier'?'supplierCost':'carrierCost')+' · '+freightText('bill')+' '+fmt(f.originalCents)
+        +(f.shareOriginalCents==null?'':' · '+freightText('orderShare')+' '+fmt(assigned.get(f.groupId))+' · '+freightText('share')+' '+fmt(f.shareOriginalCents))
+        +' · 1 CNY = '+esc(f.rate)+' '+esc(f.currency);
+    }
     const active=history.filter(r=>r.receiptFreight && !r.isReversal && !r.reversedById);
     const total=active.reduce((n,r)=>n+Math.round(r.delta*100),0);
     const unpaid=active.reduce((n,r)=>n+(r.paymentId?0:Math.round(r.delta*100)),0);
@@ -21560,16 +21608,17 @@ async function receiptFreightModal(po) {
         const confirmed=records.some(r=>r.receiptFreight?.receiptId===d.id&&!r.reversedById&&!r.isReversal);
         return `<label style="display:block;padding:7px"><input type="checkbox" name="rfDoc" value="${esc(d.id)}" ${own.length===1&&own[0]===d?'checked':''}> ${esc(byId(db.purchases,d.srcOrderId).no)} · ${esc(d.no)} · ${esc(d.date)} ${confirmed?freightText('confirmed'):(d.freightPending||records.some(r=>r.receiptFreight?.receiptId===d.id))?freightText('pending'):''}</label>`;
       }).join('')}</div>
-      ${freightFields()}<input id="rfDate" type="date" value="${today()}">
+      ${freightFields(po)}<input id="rfDate" type="date" value="${today()}">
       <p>${esc(po.no)} · ${freightText('title')} ${money(total/100)} · ${freightText('due')} ${money(unpaid/100)}</p>
       <h4>${freightText('split')} (CNY)</h4>
-      ${history.map(r=>`<details><summary>${esc(r.no)} · ${esc(r.receiptFreight?.reference||'')} · ${r.receiptFreight?.totalCents&&!r.isReversal&&!r.reversedById?freightText(r.paymentId?'paid':'due'):''} ${r.receiptFreight?esc(r.receiptFreight.currency)+' '+(r.receiptFreight.originalCents/100).toFixed(2)+' ÷ '+esc(r.receiptFreight.rate):''} · ${r.isReversal?freightText('reversal'):r.reversedById?freightText('reversed'):freightText('confirmed')} · ${money(r.inventoryDelta)} / ${money(r.cogsDelta)}</summary>
+      ${history.map(r=>`<details><summary>${esc(r.no)} · ${esc(r.receiptFreight?.reference||'')} · ${r.receiptFreight?.totalCents&&!r.isReversal&&!r.reversedById?freightText(r.paymentId?'paid':'due'):''} ${billSummary(r)} · ${r.isReversal?freightText('reversal'):r.reversedById?freightText('reversed'):freightText('confirmed')} · ${money(r.inventoryDelta)} / ${money(r.cogsDelta)}</summary>
         ${(r.lines||[]).map(l=>`<p>${esc(l.receiptDocNo)} · ${esc(l.name)} · ${money(l.inventoryDelta)} / ${money(l.cogsDelta)}</p>`).join('')}
         ${r.receiptFreight?.carrierId?`<p>${esc(r.receiptFreight.carrierName)} · ${esc(r.date)} · ${esc(r.settlementDate||'')}</p>`:''}
         ${r.receiptFreight?.totalCents && r.receiptFreight.carrierId && !r.isReversal && !r.reversedById && can('finance')?`<label class="field"><span>${freightText('account')}</span><select>${freightAccounts()}</select></label>
         <button class="btn" data-rfsettle="${esc(r.id)}">${freightText(r.paymentId?'refund':'pay')}</button>`:''}
         ${!r.paymentId&&!r.isReversal&&!r.reversedById?`<button class="btn" data-rfvoid="${esc(r.id)}">${freightText('reverse')}</button>`:''}</details>`).join('')}
       </div><div class="m-foot"><button class="btn primary" id="rfPost">${freightText('post')}</button></div>`,'lg');
+    bindFreightFields();
     async function submit(btn,id) {
       const date=$('#rfDate').value;
       if (!id && !own.some(d=>Array.from($$('#modal input[name=rfDoc]:checked')).some(el=>el.value===d.id))) return toast(freightText('receipts')+' · '+po.no,'error');
@@ -21624,7 +21673,7 @@ function purchaseReceiveModal(poId) {
       <label class="field"><span>入库日期</span><input type="date" id="prRecvDate" value="${today()}" max="${today()}"></label>
       <label class="field span2"><span>核销备注</span><input id="prRecvRemark" placeholder="选填，自动写入生成的采购入库单"></label>
     </div>
-    ${canCost() ? `<label class="field"><span>${freightText('title')}</span><select id="rfState"><option value="">${freightText('skip')}</option><option value="pending">${freightText('pending')}</option>${docApproveOn('in')?`<option disabled>${freightText('approval')}</option>`:`<option value="confirmed">${freightText('confirmed')}</option>`}</select></label><div id="rfFields" hidden>${freightFields()}</div>` : ''}
+    ${canCost() ? `<label class="field"><span>${freightText('title')}</span><select id="rfState"><option value="">${freightText('skip')}</option><option value="pending">${freightText('pending')}</option>${docApproveOn('in')?`<option disabled>${freightText('approval')}</option>`:`<option value="confirmed">${freightText('confirmed')}</option>`}</select></label><div id="rfFields" hidden>${freightFields(po)}</div>` : ''}
     <div class="table-wrap" style="max-height:46vh;overflow:auto"><table class="tbl compact"><thead><tr>
       <th style="width:36px"><input type="checkbox" id="prRecvAll" checked></th>
       <th>商品</th><th class="num">计划（基本单位）</th><th class="num">已到</th><th class="num">待到</th>
@@ -21646,6 +21695,7 @@ function purchaseReceiveModal(poId) {
     }).join('')}</tbody></table></div>
     <datalist id="prBinList">${binOptsFor(defWh)}</datalist>
   </div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="prRecvOk">确认核销并生成入库单</button></div>`, 'lg');
+  bindFreightFields();
   if ($('#rfState')) $('#rfState').onchange=e=>$('#rfFields').hidden=e.target.value!=='confirmed';
   $('#prRecvWh').onchange = e => {
     const selWh = e.target.value;
@@ -21691,7 +21741,8 @@ function pageOrders(base) {
   const C = ORD[kind], list = db[C.db], m = monthKey(today());
   const showGp = false;  // 成本、毛利只在统计报表看，销售订单列表不展示
   const valid = list.filter(o => o.status !== '已作废'), monthO = valid.filter(o => monthKey(o.date) === m);
-  const unpaid = sum(valid, o => unpaidOf(kind, o));
+  const outstanding=o=>unpaidOf(kind,o)+(kind==='purchase'?(o.supplierFreightDueCents||0)/100:0);
+  const unpaid = sum(valid, outstanding);
   const partialStatus = kind === 'sales' ? '部分发货' : kind === 'purchase' ? '部分入库' : '';
   const filters = [
     ...(typeof uxOrderFilters==='function'?uxOrderFilters(kind):[]),
@@ -21702,7 +21753,7 @@ function pageOrders(base) {
     ...(kind === 'sales' ? [{key:'poLink', label:'全部采购联动', options:[['purchasing', '采购中'], ['partial_arrived', '部分到货'], ['arrived_ready', '已到货可发']], test:(o, v) => (o.purchaseLinkSummary?.status || 'none') === v}] : []),
     {key:'party', label:'全部' + C.partyLabel, options:partyPool(C.party).map(p => [p.id, p._fromCustomer ? p.name + '（客户）' : p.name]), test:(o, v) => o[C.partyKey] === v},
     ...(kind === 'purchase' && db.settings?.inboundParcelConfig?.supplierShipmentEnabled ? [{key:'shipStatus', label:'发货状态', options:['未发货', '部分发货', '已发齐', '部分已收', '已收齐'], test:(o, v) => !['已作废', '已驳回'].includes(o.status) && poShipStats(o).shipStatus === v}] : []),
-    {key:'pay', label:C.payWord + '状态', options:['未结清', '已结清'], test:(o, v) => (unpaidOf(kind, o) > 0.001) === (v === '未结清')}
+    {key:'pay', label:C.payWord + '状态', options:['未结清', '已结清'], test:(o, v) => (outstanding(o) > 0.001) === (v === '未结清')}
   ];
   $('#view').innerHTML = pageHead(base === 'sales' ? '销售管理' : '采购管理', base === 'sales' ? '销售订单、发货、收款与退货' : '采购订单、审核、入库、付款与退货') + `
   <div class="grid g4 mb ux-order-kpis">
@@ -21730,8 +21781,8 @@ function pageOrders(base) {
       {t:'毛利', cls:'num', r:o => o.status === '已作废' ? '-' : `<b class="${orderGp(o) >= 0 ? 'pos' : 'neg'}">${money(orderGp(o))}</b>`, s:o => o.status === '已作废' ? 0 : orderGp(o)},
       {t:'毛利率', cls:'num', r:o => o.status === '已作废' || !orderTotal(o) ? '-' : orderGpRate(o).toFixed(1) + '%', s:o => o.status === '已作废' ? 0 : orderGpRate(o)}
     ] : []),
-    {t:'未结金额',cls:'num',r:o=>(o._priceMasked || ((kind==='purchase'||kind==='purchaseReturn') && !(typeof canCost==='function'?canCost():true) && !can('finance')) || ((kind==='sales'||kind==='salesReturn') && !(typeof canSalePrice==='function'?canSalePrice():true) && !can('finance'))) ? '<span class="sub-t">无权限</span>' : (o.status==='已作废'?'-':money(unpaidOf(kind,o))),s:o=>o._priceMasked?0:unpaidOf(kind,o)},
-    {t:C.payWord + '进度', defaultHidden:true, r:o => { if (o._priceMasked || ((kind==='purchase'||kind==='purchaseReturn') && !(typeof canCost==='function'?canCost():true) && !can('finance')) || ((kind==='sales'||kind==='salesReturn') && !(typeof canSalePrice==='function'?canSalePrice():true) && !can('finance'))) return '<span class="sub-t">无权限</span>'; const t = orderTotal(o), pct = t ? (o[C.paidKey] || 0) / t * 100 : 0; return o.status === '已作废' ? '-' : `<div class="prog"><div class="bar"><i style="width:${pct}%"></i></div><small>${pct.toFixed(0)}%</small></div>`; }},
+    {t:'未结金额',cls:'num',r:o=>(o._priceMasked || ((kind==='purchase'||kind==='purchaseReturn') && !(typeof canCost==='function'?canCost():true) && !can('finance')) || ((kind==='sales'||kind==='salesReturn') && !(typeof canSalePrice==='function'?canSalePrice():true) && !can('finance'))) ? '<span class="sub-t">无权限</span>' : (o.status==='已作废'?'-':money(outstanding(o))),s:o=>o._priceMasked?0:outstanding(o)},
+    {t:C.payWord + '进度', defaultHidden:true, r:o => { if (o._priceMasked || ((kind==='purchase'||kind==='purchaseReturn') && !(typeof canCost==='function'?canCost():true) && !can('finance')) || ((kind==='sales'||kind==='salesReturn') && !(typeof canSalePrice==='function'?canSalePrice():true) && !can('finance'))) return '<span class="sub-t">无权限</span>'; const t = orderTotal(o)+(o.supplierFreightCents||0)/100, pct = t ? (t-outstanding(o)) / t * 100 : 0; return o.status === '已作废' ? '-' : `<div class="prog"><div class="bar"><i style="width:${pct}%"></i></div><small>${pct.toFixed(0)}%</small></div>`; }},
     ...(kind === 'purchase' && db.settings?.inboundParcelConfig?.supplierShipmentEnabled ? [{t:'发货进度', r:o => {
       if (['已作废', '已驳回'].includes(o.status)) return '<span class="sub-t">-</span>';
       if (o.status === '待审核') return `${badge('待审核', 'gray plain')}<div class="sub-t">待审核通过后发货</div>`;
@@ -22659,8 +22710,10 @@ function orderView(kind, id) {
   const ppFinIds = new Set(ppPays.map(x => x.p.financeId));
   const pays = db.finance.filter(f => f.ref === o.no && !ppFinIds.has(f.id));
   const priceMasked = !!o._priceMasked || ((kind === 'purchase' || kind === 'purchaseReturn') && !(typeof canCost === 'function' ? canCost() : true) && !can('finance')) || ((kind === 'sales' || kind === 'salesReturn') && !(typeof canSalePrice === 'function' ? canSalePrice() : true) && !can('finance'));
-  const ovSettleText = o.status === '已作废' ? '已作废' : priceMasked ? '无权查看结算' : paid >= total - 0.001 ? '已结清' : paid > 0.001 ? '部分结清' : '未结清';
-  const ovSettleCls = o.status === '已作废' ? 'gray' : priceMasked ? 'gray' : paid >= total - 0.001 ? 'green' : paid > 0.001 ? 'orange' : 'red';
+  const ovDue=total-paid+(o.supplierFreightDueCents||0)/100;
+  const ovPaid=paid+((o.supplierFreightCents||0)-(o.supplierFreightDueCents||0))/100;
+  const ovSettleText = o.status === '已作废' ? '已作废' : priceMasked ? '无权查看结算' : ovDue <= 0.001 ? '已结清' : ovPaid > 0.001 ? '部分结清' : '未结清';
+  const ovSettleCls = o.status === '已作废' ? 'gray' : priceMasked ? 'gray' : ovDue <= 0.001 ? 'green' : ovPaid > 0.001 ? 'orange' : 'red';
   const ovInvMeta = typeof orderInvoiceMeta === 'function' ? orderInvoiceMeta(kind, o) : null;
   const ovInvNoNeed = kind === 'sales' && o.invoiceReq === '不开票';
   const ovInvActualText = ovInvMeta && ovInvMeta.state !== 'none' ? ovInvMeta.label : (kind === 'purchase' || kind === 'purchaseReturn' ? '未收票' : '未开票');
@@ -22679,7 +22732,7 @@ function orderView(kind, id) {
     <h2>${esc(db.settings.company)}</h2><div class="doc-sub">${C.doc} · ${o.no} &nbsp; ${badge(orderDisplayStatus(kind, o))}${o.earlyClosed ? ` ${badge('已提前完结', 'green')}` : ''}</div>
     <div class="ov-status-bar">
       <div class="ov-status-pill"><small>履约状态</small><span>${badge(orderDisplayStatus(kind, o))}${o.earlyClosed ? ` ${badge('已提前完结', 'green')}` : ''}</span></div>
-      <div class="ov-status-pill"><small>结算状态</small><span>${badge(ovSettleText, ovSettleCls)}${!priceMasked && o.status !== '已作废' && total - paid > 0.001 ? ` <small>${money(total - paid)}</small>` : ''}</span></div>
+      <div class="ov-status-pill"><small>结算状态</small><span>${badge(ovSettleText, ovSettleCls)}${!priceMasked && o.status !== '已作废' && ovDue > 0.001 ? ` <small>${money(ovDue)}</small>` : ''}</span></div>
       <div class="ov-status-pill"><small>开票状态</small><span>${badge(ovInvText, ovInvCls)}</span></div>
     </div>
     ${ovPreRefPays.length ? `<div class="ov-prerefund-banner" id="ovPreRefTopAlert"><span>该退货单共有 <b>${ovPreRefPays.length}</b> 笔预退款（合计 <b>${money(o[C.paidKey])}</b>）尚未过账；如需作废单据，请先逐笔撤回。</span><button type="button" class="btn sm danger-text" id="ovGoPreRefBtn">去收付款页签逐笔撤回</button></div>` : ''}
@@ -22707,7 +22760,7 @@ function orderView(kind, id) {
       <div class="table-wrap"><table class="tbl compact"><thead><tr><th>#</th><th>商品</th><th class="spec-col">规格型号</th><th>单位</th><th class="num">数量</th>${kind === 'sales' || kind === 'purchase' ? `<th class="num">${kind === 'sales' ? '已发' : '已入'}</th>` : ''}<th class="num">${kind === 'purchase' && (o.landedCost > 0 || o.items.some(i => (+i.freight || 0) > 0)) ? '商品成本' : '单价'}</th>${kind === 'purchase' && (o.landedCost > 0 || o.items.some(i => (+i.freight || 0) > 0)) ? '<th class="num">运费分摊</th><th class="num">到岸成本</th>' : ''}<th class="num">金额</th></tr></thead><tbody>
       ${o.items.map((i, n) => { const p = byId(db.products, i.productId) || {name:'已删除商品', unit:''}, u = lineUnit(i, p), spec = p.spec || '-', done = lineDoneQty(kind, o, i), pend = linePendingQty(kind, o, i), left = lineLeftQty(kind, o, i), showLanded = kind === 'purchase' && (o.landedCost > 0 || o.items.some(x => (+x.freight || 0) > 0)), frAmt = i.tax && i.tax.landedCents != null ? +(i.tax.landedCents / 100).toFixed(2) : (+i.freight || (showLanded && o.landedCost > 0 && itemsTotal(o) > 0 ? +(o.landedCost * (i.qty * i.price / itemsTotal(o))).toFixed(2) : 0)), frUnit = i.freightUnit != null && !(i.tax && i.tax.landedCents != null) ? +i.freightUnit : (frAmt > 0 && lineQty(i) > 0 ? +(frAmt / lineQty(i)).toFixed(4) : 0), landedU = +(linePrice(i) + frUnit).toFixed(4); const shipMeta = kind === 'purchase' ? [i.shipMode ? `<span class="badge blue plain">${esc(i.shipMode)}</span>` : '', i.etaDate ? `预计 ${esc(i.etaDate)}${!i.lineClosed && !o.earlyClosed && left > 0.0001 && i.etaDate < today() ? ' <b style="color:var(--red)">逾期</b>' : ''}` : '', i.transportNo ? `单号 ${esc(i.transportNo)}` : ''].filter(Boolean).join(' · ') : ''; return `<tr><td>${n + 1}</td><td>${p.sku ? `<span class="sub-t" style="margin-right:4px">${esc(p.sku)} ·</span> ` : ''}<b>${esc(p.name)}</b><div class="sub-t spec-sub">型号：${esc(spec)}</div>${shipMeta ? `<div class="sub-t">${shipMeta}</div>` : ''}</td><td class="spec-col">${esc(spec)}</td><td>${esc(u)}</td><td class="num">${lineQty(i)}</td>${kind === 'sales' || kind === 'purchase' ? `<td class="num">${done > 0.0001 || pend > 0.0001 ? `${done > 0.0001 ? `<b>${inUnit(done, p, u)}</b>` : '<span class="sub-t">0</span>'}${pend > 0.0001 ? `<div class="sub-t" style="color:var(--orange)">待审 ${inUnit(pend, p, u)}</div>` : ''}${left > 0.0001 ? `<div class="sub-t">剩 ${inUnit(left, p, u)}</div>` : ''}` : '<span class="sub-t">未执行</span>'}</td>` : ''}<td class="num">${priceMasked ? '<span class="sub-t">无权限</span>' : CURRENCIES[currencyFor(kind,o)][1] + fmtPrice(linePrice(i))}</td>${showLanded ? `<td class="num">${priceMasked ? '-' : (frAmt > 0 ? `${money(frAmt)}<div class="sub-t">单件 +${frUnit}</div>` : '-')}</td><td class="num"><b>${priceMasked ? '-' : CURRENCIES[currencyFor(kind,o)][1] + fmtPrice(landedU)}</b></td>` : ''}<td class="num">${priceMasked ? '<span class="sub-t">无权限</span>' : money(i.qty * i.price - (i.lineDiscount || 0))}${!priceMasked && i.lineDiscount ? `<div class="sub-t">${i.lineDiscount > 0 ? '优惠 -' : '加价 +'}${money(Math.abs(i.lineDiscount))}</div>` : ''}</td></tr>`; }).join('')}
       </tbody></table></div>
-      <div class="doc-sum">${priceMasked ? `<div>金额：<b>无权限查看</b></div>` : `${o.shippingFee ? `<div>运费：<b>${money(o.shippingFee)}</b></div>` : ''}${o.discount ? `<div>明细合计：<b>${money(itemsTotal(o))}</b></div><div>优惠：<b>-${money(o.discount)}</b></div>` : ''}<div>合计：<b>${money(total)}</b></div>${kind === 'sales' && canCost() ? `<div>销售成本：<b>${money(orderCost(o))}</b></div><div>毛利：<b class="${orderGp(o) >= 0 ? 'pos' : 'neg'}">${money(orderGp(o))}</b>（${orderGpRate(o).toFixed(1)}%）</div>` : ''}<div>已${C.payWord}：<b class="pos">${money(paid)}</b></div><div>未${C.payWord}：<b class="neg">${money(total - paid)}</b></div>`}</div>
+      <div class="doc-sum">${priceMasked ? `<div>金额：<b>无权限查看</b></div>` : `${o.shippingFee ? `<div>运费：<b>${money(o.shippingFee)}</b></div>` : ''}${o.discount ? `<div>明细合计：<b>${money(itemsTotal(o))}</b></div><div>优惠：<b>-${money(o.discount)}</b></div>` : ''}<div>合计：<b>${money(total)}</b></div>${kind === 'sales' && canCost() ? `<div>销售成本：<b>${money(orderCost(o))}</b></div><div>毛利：<b class="${orderGp(o) >= 0 ? 'pos' : 'neg'}">${money(orderGp(o))}</b>（${orderGpRate(o).toFixed(1)}%）</div>` : ''}<div>已${C.payWord}：<b class="pos">${money(paid)}</b></div><div>未${C.payWord}：<b class="neg">${money(total - paid)}</b></div>${o.supplierFreightEntries?`<div>${freightText('supplierDue')} <b>${money(o.supplierFreightDueCents/100)}</b></div><div>${freightText('combined')} <b>${money(total-paid+o.supplierFreightDueCents/100)}</b></div>`:''}`}</div>
       ${o.remark ? `<p style="margin-top:12px;color:var(--muted)">备注：${esc(o.remark)}</p>` : ''}
       ${o.approveNote ? `<p style="margin-top:8px;color:var(--muted)">审核备注：${esc(o.approveNote)}${o.approver ? ' · ' + esc(o.approver) : ''}${o.postDate ? ' · ' + esc(o.postDate) : ''}</p>` : ''}
     </div>
@@ -25048,7 +25101,7 @@ function partyOrdersModal(type, id) {
   openModal(`${modalHead(esc(party.name) + ' · 全部交易单据')}<div class="m-body">
     <div class="line-head" style="margin-top:0"><b>普通${C.title}（${norm.length}）</b><button class="btn sm" style="margin-left:auto" id="poJumpNorm">去${C.title}列表筛选</button></div>
     ${norm.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>单号</th><th>日期</th><th>状态</th><th class="num">金额</th><th class="num">待${C.payWord}</th></tr></thead><tbody>
-      ${norm.map(o => `<tr><td><a class="link" data-act="orderView" data-id="${kind}|${o.id}">${esc(o.no)}</a></td><td>${esc(o.date)}</td><td>${badge(orderDisplayStatus(kind, o))}</td><td class="num">${money(orderTotal(o))}</td><td class="num">${money(unpaidOf(kind, o))}</td></tr>`).join('')}
+      ${norm.map(o => `<tr><td><a class="link" data-act="orderView" data-id="${kind}|${o.id}">${esc(o.no)}</a></td><td>${esc(o.date)}</td><td>${badge(orderDisplayStatus(kind, o))}</td><td class="num">${money(orderTotal(o))}</td><td class="num">${money(unpaidOf(kind, o)+(o.supplierFreightDueCents||0)/100)}</td></tr>`).join('')}
     </tbody></table></div>` : '<p class="sub-t">暂无普通订单</p>'}
     ${_showGrainParty ? `<div class="line-head" style="margin-top:16px"><b>关联粮食单据（${gRows.length}）</b><span class="sub-t" style="margin-left:8px">结算余额以粮食结算台账为准</span><button class="btn sm" style="margin-left:auto" id="poJumpGrain">去粮食结算台账</button></div>
     ${gRows.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>单号</th><th>日期</th><th>角色</th><th>品种</th><th class="num">金额</th><th class="num">已结</th><th class="num">待结</th></tr></thead><tbody>
@@ -38209,16 +38262,17 @@ function applyFreightMovements(rows,movements,purchases,group) {
         rows.push(row);
         byKey.set(id,row);
       }
-      const row=byKey.get(id),field=entry.receiptFreight?'carrierCost':'adjustment';
+      const row=byKey.get(id),field=entry.receiptFreight?.payee==='supplier'?'supplierCost':entry.receiptFreight?'carrierCost':'adjustment';
       row[field]=(row[field]||0)+Math.round(line.delta*100);
     }
   }
-  const totals={base:0,adjustment:0,carrierCost:0,landed:0};
+  const totals={base:0,adjustment:0,supplierCost:0,carrierCost:0,landed:0};
   for(const row of rows){
     row.base=row.cents;
     row.adjustment??=0;
+    row.supplierCost??=0;
     row.carrierCost??=0;
-    row.landed=row.base+row.adjustment+row.carrierCost;
+    row.landed=row.base+row.adjustment+row.supplierCost+row.carrierCost;
     for(const key of Object.keys(totals))totals[key]+=row[key];
   }
   return totals;
@@ -38239,7 +38293,7 @@ function uxProcurementReport(){if(!canCost()||isPersonalRpt()||!can('purchase'))
    if (!panel.isConnected) return;
    const movements=records.filter(r=>r.status!=='已作废' && r.date>=f.from && r.date<=f.to);
    const totals=applyFreightMovements(rows,movements,db.purchases,f.group);
-   const keys=['adjustment','carrierCost','landed'];
+   const keys=['adjustment','supplierCost','carrierCost','landed'];
    columns.find(c=>c.t==='净采购金额').t=freightText('baseline');
    for(const key of keys) columns.push({t:freightText(key),r:r=>money(r[key]/100)});
    mount();

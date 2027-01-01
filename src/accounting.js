@@ -309,6 +309,7 @@ exports.createAccounting = function(d) {
       if(!base)return;
       emitGlEvent(col+':'+o.id,{col,id:o.id,no:cash?o.ref:o.no,date:o.date,active:true,
         carrierId:fee.carrierId,groupId:fee.groupId,base,php:fee.phpCents,
+        ...(fee.payee==='supplier'?{supplierFreight:true}:{}),
         reverse:cash?o.type==='income':!!o.isReversal,
         ...(cash?{account:o.account}:{wh:o.wh,inventory:Math.abs(m.cents(o.inventoryDelta))})},latest);
       return;
@@ -383,14 +384,15 @@ exports.createAccounting = function(d) {
       if(!Number.isSafeInteger(amount))fail('缺少物流费用发生日 PHP 汇率，请人工复核');
       const emit=(role,dr,cr,dimensions,code)=>row(role,s.reverse?cr:dr,s.reverse?dr:cr,dimensions,code,book.currency);
       const party={supplierId:s.carrierId};
+      const liability=s.supplierFreight?'payable':'otherPayable';
       if(s.col==='finance'){
-        emit('otherPayable',amount,0,party);
+        emit(liability,amount,0,party);
         emit('bank',0,amount,{accountId:s.account},bank(s.account));
       }else{
         const [inventory,cogs]=m.split(amount,[s.inventory,s.base-s.inventory]);
         emit('inventory',inventory,0,aux);
         emit('cogs',cogs,0,aux);
-        emit('otherPayable',0,amount,party);
+        emit(liability,0,amount,party);
       }
       return out;
     }

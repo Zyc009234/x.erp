@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import {start} from './helpers/open-api.mjs';
 
-async function setup(t,approve=false){
+async function setup(t,approve=false,landedCost=5){
   const h=await start();
   t.after(()=>h.close());
   const post=(path,b={})=>h.ok('POST','/api/'+path,b);
@@ -15,14 +15,15 @@ async function setup(t,approve=false){
   const carrier=await post('suppliers',{name:'示例运输公司'});
   const product=await post('products',{name:'箱',sku:'FRT',unit:'件',supplierPrice:10,price:30});
   const date=new Date().toISOString().slice(0,10);
-  const po=await post('orders/purchase',{date,partyId:vendor.id,landedCost:5,items:[{productId:product.id,unit:'件',qty:10,price:10}]});
+  const po=await post('orders/purchase',{date,partyId:vendor.id,landedCost,items:[{productId:product.id,unit:'件',qty:10,price:10}]});
   const receive=(qty,receiptFreight,wh)=>post('orders/purchase/'+po.id+'/receive',{date,wh,items:[{lineIndex:0,qty}],receiptFreight});
   const fee={date,carrierId:carrier.id,reference:'A1',taxPolicy:'noDeduction',settlement:'due',currency:'PHP',rate:10,amount:'100.01',method:'qty'};
   return {h,post,data,date,po,product,receive,fee,carrier};
 }
 
-test('Carrier accrual, COGS, payment, closed-period refund and reversal in CNY and PHP',async t=>{
+for(const supplier of [false,true]) test((supplier?'Supplier':'Carrier')+' accrual, COGS, payment, closed-period refund and reversal in CNY and PHP',async t=>{
   const {h,post,data,date,po,product,receive,fee,carrier}=await setup(t);
+  if(supplier)Object.assign(fee,{payee:'supplier',carrierId:po.supplierId,amountMode:'additional',currency:'CNY',amount:'10.00'});
   const next=new Date(Date.parse(date)+86400000).toISOString().slice(0,10);
   const gl=(path,b={})=>post('accounting/'+path,{...b,idempotencyKey:crypto.randomUUID()});
   const books=[];
@@ -50,14 +51,15 @@ test('Carrier accrual, COGS, payment, closed-period refund and reversal in CNY a
     const vs=await h.ok('GET','/api/accounting/'+path+'/vouchers');
     const accrual=vs.find(v=>v.sourceKey==='landedCostAdjustments:'+adj.id);
     const cash=vs.find(v=>v.sourceKey==='finance:'+fin.id);
-    const total=book.currency==='PHP'?10001:1000;
+    const total=book.currency==='PHP'?(supplier?10000:10001):1000;
+    const role=supplier?'payable':'otherPayable';
     const amount=(v,role)=>v.lines.filter(l=>l.subjectCode===book.rules[role]).reduce((a,l)=>a+l.debitCents-l.creditCents,0);
-    assert.equal(amount(accrual,'otherPayable'),rev?total:-total);
-    assert.equal(amount(cash,'otherPayable'),rev?-total:total);
-    assert.equal(amount(accrual,'payable'),0);
+    assert.equal(amount(accrual,role),rev?total:-total);
+    assert.equal(amount(cash,role),rev?-total:total);
+    assert.equal(amount(accrual,supplier?'otherPayable':'payable'),0);
     assert.equal(amount(accrual,'inventory'),(rev?-1:1)*(book.currency==='PHP'?4000:400));
-    assert.equal(amount(accrual,'cogs'),(rev?-1:1)*(book.currency==='PHP'?6001:600));
-    assert.ok(cash.lines.some(l=>l.aux.supplierId===carrier.id));
+    assert.equal(amount(accrual,'cogs'),(rev?-1:1)*(book.currency==='PHP'?total-4000:600));
+    assert.ok(cash.lines.some(l=>l.aux.supplierId===fee.carrierId));
     for(const v of vs.filter(v=>v.status==='draft')){
       const approved=await gl('vouchers/'+v.id+'/actions/approve',{version:v.version});
       await gl('vouchers/'+v.id+'/actions/post',{version:approved.version});
@@ -134,11 +136,65 @@ test('Report and export use signed movements in the posting period, including pu
   for (const group of ['supplier','product']) {
     const rows=[{id:'a',cents:10000}];
     const purchases=[{id:'1',supplierId:'a'},{id:'2',supplierId:'b'}];
-    const moves=[{purchaseId:'1',lines:[{productId:'a',delta:1.01}]},
+    const moves=[{purchaseId:'1',receiptFreight:{payee:'supplier'},lines:[{productId:'a',delta:6}]},{purchaseId:'1',lines:[{productId:'a',delta:1.01}]},
       ...[3.33,-3.33,2.15].map(delta=>({purchaseId:'2',receiptFreight:{},lines:[{productId:'b',delta}]}))];
     const totals=apply(rows,moves,purchases,group);
-    assert.deepEqual({...totals},{base:10000,adjustment:101,carrierCost:215,landed:10316});
+    assert.deepEqual({...totals},{base:10000,adjustment:101,supplierCost:600,carrierCost:215,landed:10916});
     assert.equal(rows[1].landed,215);
     assert.equal(rows[0].cents,10000);
   }
+});
+
+test('Partial receipt 4/10: supplier charges six, payment and refund survive backup without repricing the final six',async t=>{
+  const {h,post,data,date,po,product,receive,fee}=await setup(t,false,0);
+  const first=await receive(4,{pending:true});
+  const bill={...fee,currency:'CNY',amount:'6',payee:'supplier',carrierId:po.supplierId,
+    receiptIds:[first.doc.id],amountMode:'additional'};
+  const order=async()=>(await data()).purchases.find(o=>o.id===po.id);
+  const stock=async()=>(await data()).products.find(p=>p.id===product.id);
+  const [r]=await post('receipt-freight',bill);
+  assert.equal((await stock()).cost,11.5);
+  assert.equal((await order()).supplierFreightDueCents,600);
+  assert.equal((await order()).items[0].price,10);
+  assert.equal((await h.admin('POST','/api/receipt-freight',bill)).status,409);
+  const account=(await data()).accounts[0].id;
+  const settle='receipt-freight/'+r.id+'/settle';
+  const paid=await post(settle,{date,account,action:'pay'});
+  assert.equal((await order()).supplierFreightDueCents,0);
+  const backup=await h.ok('GET','/api/backup');
+  await post('restore',backup);
+  assert.equal((await order()).supplierFreightDueCents,0);
+  await post(settle,{date,account,action:'refund',previousId:paid.id});
+  assert.equal((await order()).supplierFreightDueCents,600);
+  const last=await receive(6);
+  assert.equal(last.doc.items[0].price,10);
+  assert.equal((await stock()).cost,10.6);
+  await post('landed-cost-adjustments/'+r.id+'/void',{date});
+  assert.equal((await stock()).cost,10);
+  const events=(await order()).supplierFreightEntries.sort((a,b)=>a.seq-b.seq);
+  assert.equal(new Set(events.map(e=>e.seq)).size,4);
+  assert.deepEqual(events.map(e=>e.cents),[600,-600,600,-600]);
+});
+
+test('Supplier bill split across orders, independent carriage by same vendor and mixed vendor rejection',async t=>{
+  const {h,post,data,date,po,product,receive,fee,carrier}=await setup(t);
+  const bill={...fee,currency:'CNY',amount:6,payee:'supplier',carrierId:po.supplierId,amountMode:'additional'};
+  const first=await receive(4,bill);
+  const other=async id=>{
+    const o=await post('orders/purchase',{date,partyId:id,items:[{productId:product.id,unit:'件',qty:2,price:10}]});
+    return (await post('orders/purchase/'+o.id+'/receive',{date,items:[{lineIndex:0,qty:2}]})).doc;
+  };
+  const second=await other(po.supplierId),different=await other(carrier.id);
+  const shared={...bill,amount:'1.01',reference:'A2',receiptIds:[first.doc.id,second.id]};
+  for(const body of [{...shared,receiptIds:[first.doc.id,different.id]},{...shared,currency:'PHP'},{...shared,amountMode:''}]){
+    assert.equal((await h.admin('POST','/api/receipt-freight',body)).status,400);
+  }
+  const rows=await post('receipt-freight',shared);
+  assert.deepEqual(rows.map(a=>a.receiptFreight.shareOriginalCents),[67,34]);
+  const separate=await post('receipt-freight',{...shared,reference:'B1',payee:'carrier',currency:'PHP',amount:'10.01'});
+  assert.equal(separate.reduce((n,a)=>n+a.receiptFreight.shareOriginalCents,0),1001);
+  const result=(await data()).purchases.find(o=>o.id===po.id);
+  assert.equal(result.supplierFreightDueCents,667);
+  assert.equal(result.landedCost,5);
+  assert.equal(result.taxSummary.grossCents,10500);
 });
