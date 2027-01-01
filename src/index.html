@@ -352,7 +352,7 @@ body.combo-open #scanFab{visibility:hidden}
 .line-head{display:flex;justify-content:space-between;align-items:center;margin:20px 0 10px;gap:8px}
 .pk-wrap{display:flex;gap:16px;align-items:flex-start}.pk-cats{width:170px;flex:none;display:flex;flex-direction:column;gap:2px;max-height:56vh;overflow-y:auto}.pk-main{flex:1;min-width:0}
 .pk-cat{display:flex;justify-content:space-between;gap:8px;padding:8px 10px;border:0;border-radius:8px;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}.pk-cat:hover{background:var(--primary-soft)}.pk-cat.on{background:var(--primary);color:#fff}.pk-cat small{opacity:.7}
-.pk-list{max-height:52vh;overflow-y:auto}.pk-row{cursor:pointer}.pk-row.on td{background:var(--primary-soft)}
+.pkQtyField{display:flex;align-items:center;gap:6px;margin-top:5px;font-size:12px}.pkQtyField input{width:96px;padding:6px;font-size:16px}.pk-list{max-height:52vh;overflow-y:auto}.pk-row{cursor:pointer}.pk-row.on td{background:var(--primary-soft)}
 @media(max-width:768px){.pk-wrap{flex-direction:column}.pk-cats{width:100%;flex-direction:row;overflow-x:auto;max-height:none}.pk-cat{flex:none}}
 .o-total{text-align:right;margin-top:14px;color:var(--muted)}
 .o-total b{font-size:22px;color:var(--primary);margin-left:8px}
@@ -8327,7 +8327,14 @@ function imgView(id) {
   };
   if ($('#imgDel')) $('#imgDel').onclick = () => confirmBox(`删除「${esc(p.name)}」的图片吗？`, async () => { if (await mutate('DELETE', '/api/products/' + id + '/image', undefined, '图片已删除')) imgView(id); });
 }
-function productPicker({wh, have = [], onPick, newName, newSku}) {
+function validPickerQty(p,value,unit){
+  const n=Number(value),base=Math.round(n*rateOf(p,unit)*10000)/10000;
+  return n>0 && Math.abs(n-Math.round(n*10000)/10000)<=1e-9 &&
+    Number.isSafeInteger(Math.round(n*10000)) && base>0 && Number.isSafeInteger(Math.round(base*10000)) &&
+    (p.dec&&!p.serial||Number.isInteger(n)) && (!p.serial||Number.isInteger(base));
+}
+function productPicker({wh, have = [], onPick, newName, newSku, orderKind}) {
+  const withQty=orderKind==='purchase'||orderKind==='sales',quantities=new Map();
   closePicker();
   const sel = [], inDoc = new Set(have.filter(Boolean)), LIMIT = 300;
   const pr = db.products.some(p => p.price != null);
@@ -8375,7 +8382,8 @@ function productPicker({wh, have = [], onPick, newName, newSku}) {
     const all = rows(), list = all.slice(offset,offset+LIMIT);
     $('#pkRows').innerHTML = list.map(p => { const on = sel.includes(p.id), q = qOf(p); return `<tr class="pk-row ${on ? 'on' : ''}" data-pid="${p.id}">
       <td><input type="checkbox" ${on ? 'checked' : ''} tabindex="-1"></td>
-      <td><div class="pcell">${pimg(p, 32, false)}<div><b data-i18n-user>${esc(p.name)}</b>${inDoc.has(p.id) ? ' <span class="badge blue plain">已在单中</span>' : ''}<div class="sub-t">${esc(p.sku)}${p.color ? ' · ' + esc(p.color) : ''}${p.brand ? ' · ' + esc(p.brand) : ''}${p.spec ? ' · ' + esc(p.spec) : ''}${p.barcode ? ' · ' + esc(p.barcode) : ''}</div></div></div></td>
+      <td><div class="pcell">${pimg(p, 32, false)}<div><b data-i18n-user>${esc(p.name)}</b>${inDoc.has(p.id) ? ' <span class="badge blue plain">已在单中</span>' : ''}<div class="sub-t">${esc(p.sku)}${p.color ? ' · ' + esc(p.color) : ''}${p.brand ? ' · ' + esc(p.brand) : ''}${p.spec ? ' · ' + esc(p.spec) : ''}${p.barcode ? ' · ' + esc(p.barcode) : ''}</div></div></div>
+      ${withQty?`<label class="pkQtyField">数量 <input class="pkQty" type="number" inputmode="${p.dec&&!p.serial?'decimal':'numeric'}" min="${p.dec&&!p.serial?'0.0001':'1'}" step="${p.dec&&!p.serial?'0.0001':'1'}" value="${esc(quantities.get(p.id)??'1')}"> ${esc(defaultUnitFor(p,orderKind))}</label>`:''}</td>
       <td>${esc(p.category || '-')}</td><td>${esc(p.unit)}</td><td class="num ${q <= 0 ? 'neg' : ''}">${q}</td>${pr ? `<td class="num">${p.price != null ? money(p.price,salesCurrency()) : '-'}</td>` : ''}</tr>`; }).join('')
       || (() => {
         const _ks = kw ? (typeof searchTokens === 'function' ? searchTokens(kw) : _pkNorm(kw).split(' ').filter(Boolean)) : [];
@@ -8386,12 +8394,47 @@ function productPicker({wh, have = [], onPick, newName, newSku}) {
     $('#pkAll').checked = list.length > 0 && list.every(p => sel.includes(p.id));
     $('#pkNote').innerHTML = `共 ${all.length} 个`+(all.length>LIMIT?` <button class="btn sm" data-pstep="-1" ${!offset?'disabled':''}>上一页</button> ${offset/LIMIT+1} / ${Math.ceil(all.length/LIMIT)} <button class="btn sm" data-pstep="1" ${offset+LIMIT>=all.length?'disabled':''}>下一页</button>`:'');
   };
-  const toggle = (id, on) => { const k = sel.indexOf(id); if (on === undefined) on = k < 0; if (on && k < 0) sel.push(id); if (!on && k >= 0) sel.splice(k, 1); };
-  const done = () => { if (!sel.length) return; const ids = [...sel]; closePicker(); onPick(ids); };
+  const toggle = (id, on) => {
+    const k=sel.indexOf(id);
+    if(on===undefined)on=k<0;
+    if(on&&k<0){sel.push(id);if(withQty)quantities.set(id,'1');}
+    if(!on&&k>=0){sel.splice(k,1);quantities.delete(id);}
+  };
+  function validSelection(){
+    if(!withQty)return true;
+    for(const id of sel){
+      const p=byId(db.products,id),value=quantities.get(id);
+      if(p&&validPickerQty(p,value,defaultUnitFor(p,orderKind)))continue;
+      kw=cat=$('#pkKw').value='';
+      offset=Math.floor(Math.max(0,rows().findIndex(p=>p.id===id))/LIMIT)*LIMIT;
+      drawCats();drawRows();
+      const input=Array.from(m.querySelectorAll('.pkQty')).find(el=>el.closest('tr').dataset.pid===id);
+      input?.focus();input?.select();
+      toast((p?.name||'')+' · '+(p?.dec&&!p.serial?'数量必须大于零且最多四位小数':'数量必须为正整数'),'error');
+      return false;
+    }
+    return true;
+  }
+  const finish=ids=>{
+    closePicker();
+    if(withQty)onPick(ids,quantities);else onPick(ids);
+  };
+  const done = () => { if(sel.length&&validSelection())finish([...sel]); };
+  m.addEventListener('input',e=>{
+    if(!e.target.matches('.pkQty'))return;
+    const row=e.target.closest('tr'),id=row.dataset.pid;
+    toggle(id,true);
+    quantities.set(id,e.target.value);
+    row.classList.add('on');
+    row.querySelector('input[type=checkbox]').checked=true;
+    $('#pkAll').checked=!$('#pkRows input[type=checkbox]:not(:checked)');
+    drawSel();
+  });
   m.addEventListener('mousedown', e => { if (e.target === m) closePicker(); });
   m.addEventListener('click', e => {
+    if(e.target.closest('.pkQtyField'))return;
     if (e.target.closest('[data-pclose]')) return closePicker();
-    if (e.target.id === 'pkClear') { sel.length = 0; drawRows(); drawSel(); return; }
+    if (e.target.id === 'pkClear') { sel.length = 0; quantities.clear(); drawRows(); drawSel(); return; }
     if (e.target.closest('#pkNewBtn') || e.target.id === 'pkNewLink') return quickNew();
     if (e.target.closest('#pkNew')) return;
     if (e.target.dataset?.pstep){offset+=LIMIT*(+e.target.dataset.pstep);drawRows();$('.pk-list').scrollTop=0;return;}
@@ -8401,7 +8444,7 @@ function productPicker({wh, have = [], onPick, newName, newSku}) {
     if (e.target.id === 'pkAll') { const on = e.target.checked; rows().slice(offset,offset+LIMIT).forEach(p => toggle(p.id, on)); drawRows(); drawSel(); return; }
     const r = e.target.closest('[data-pid]'); if (r) { toggle(r.dataset.pid); drawRows(); drawSel(); }
   });
-  m.addEventListener('dblclick', e => { const r = e.target.closest('[data-pid]'); if (r) { toggle(r.dataset.pid, true); done(); } });
+  m.addEventListener('dblclick', e => { if(e.target.closest('.pkQtyField'))return; const r = e.target.closest('[data-pid]'); if (r) { toggle(r.dataset.pid, true); done(); } });
   $('#pkOk').onclick = done;
   let _pkComposing = false;
   $('#pkKw').addEventListener('compositionstart', () => { _pkComposing = true; });
@@ -8416,6 +8459,7 @@ function productPicker({wh, have = [], onPick, newName, newSku}) {
   });
   // 开单时遇到新商品：不用退出去建，在这里填几项就建好，并直接加入明细（连同已勾选的）
   function quickNew(explicitSku = '') {
+    if(!validSelection())return;
     const box = $('#pkNew'), main = m.querySelector('.pk-wrap').parentNode, co = canCost(), sp = canSalePrice();
     const rawExplicit = typeof explicitSku === 'string' ? explicitSku.trim() : '';
     const explicitDigitBar = !!(rawExplicit && /^\d{8,14}$/.test(rawExplicit));
@@ -8492,7 +8536,7 @@ function productPicker({wh, have = [], onPick, newName, newSku}) {
       try {
         const r = await api('POST', '/api/products', v); await reload();
         if (!m.isConnected) return;
-        const ids = [...sel.filter(id => id !== r.id), r.id]; closePicker(); onPick(ids);
+        const ids = [...sel.filter(id => id !== r.id), r.id]; finish(ids);
         toast('已新建商品「' + v.name + '」· 编码 ' + (r.sku || ''));
       } catch (e) { toast(e.message, 'error'); b.disabled = false; }
     };
@@ -22647,7 +22691,11 @@ function orderModal(kind, id, srcId0, options = {}) {
     const m = e.target.closest('[data-sp]'); if (m) { const tr = m.closest('tr'), inp = tr.querySelector('[data-k=price]'); draft.items[+inp.dataset.i].price = +m.dataset.sp;draft.items[+inp.dataset.i].priceEdited=true; renderItems(); return; } const b = e.target.closest('[data-del]'); if (b) { draft.items.splice(+b.dataset.del, 1); if (!draft.items.length) draft.items.push(blank()); renderItems(); } });
   $('#oAdd').onclick = () => { draft.items.push(blank()); renderItems(true); };
   mountLineCombo(tb,draft,pick,{agri:true,create:kind==='purchase' && can('prod.edit'),prices:kind==='sales',quote:{unit:p=>defaultUnitFor(p,kind),price:priceOf}});
-  $('#oPick').onclick = () => productPicker({have:draft.items.map(i => i.productId), onPick:ids => addPicked(draft, blank, pick, ids)});
+  $('#oPick').onclick = () => productPicker({orderKind:kind,have:draft.items.map(i=>i.productId),
+    onPick:(ids,quantities)=>addPicked(draft,blank,(i,item,quiet)=>{
+      if(quantities)draft.items[i].qty=Number(quantities.get(item.p.id)??1);
+      return pick(i,item,quiet);
+    },ids)});
   if (!C.src) $('#oParty').onchange = e => { reprice(e.target.value);renderItems();draft.items.forEach(i=>agApplyPrice(kind,i,renderItems)); };
   if ($('#oAddress')) {
     const fillAddress = () => { if (addressAuto) $('#oAddress').value = partyAddr($('#oParty').value); };
@@ -32219,7 +32267,11 @@ function pageSettings() {
           <label class="field"><span>滞留超时阈值（小时，1–720）</span><input id="ipStagnantHours" type="number" min="1" max="720" value="${Number(ipc.stagnantHours) || 48}"></label>
           <label class="field"><span>物流查询服务商（择一，不暗中切换）</span><select id="ipTqProvider"><option value="manual" ${curProv === 'manual' ? 'selected' : ''}>手动 / 不查询（默认）</option><option value="kdn" ${curProv === 'kdn' ? 'selected' : ''}>快递鸟（复用快递鸟配置）</option><option value="kuaidi100" ${curProv === 'kuaidi100' ? 'selected' : ''}>快递100（官方实时查询接口）</option></select></label>
         </div>
-        <div style="margin-top:8px;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--panel2)">
+        <p id="ipManualInfo" class="sub-t">人工签收无需配置物流接口</p>
+        <div id="ipKdnInfo" class="sub-t">复用快递鸟配置 · ${kdnReady?'已配置':'未配置'}
+          ${shipOn()?'<button type="button" class="btn sm" id="ipOpenKdn">快递鸟设置</button>':'请先启用物流运费模块'}
+        </div>
+        <div id="ipKd100Panel" style="margin-top:8px;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--panel2)">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px">
             <b>快递100 接口凭据（仅管理员可见，Key 已脱敏）</b>
             <span class="badge ${kd100Ready ? 'green' : 'gray'}">${kd100Ready ? '已配置' : '未配置'}</span>
@@ -32233,10 +32285,9 @@ function pageSettings() {
             <button class="btn sm" type="button" id="kd100SaveBtn">保存快递100凭据</button>
           </div>
         </div>
-        <div style="margin-top:8px;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--panel2)">
+        <div id="ipQueryPolicy" style="margin-top:8px;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--panel2)">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px">
             <b>轨迹查询策略与自动轮询（仅作外部参考）</b>
-            <span class="badge ${(curProv === 'kdn' && kdnReady) || (curProv === 'kuaidi100' && kd100Ready) ? 'green' : 'gray'}">快递鸟：${kdnReady ? '已配置' : '未配置'} · 快递100：${kd100Ready ? '已配置' : '未配置'}</span>
           </div>
           <label class="chk" style="margin-bottom:6px"><input type="checkbox" id="ipTqAuto" ${tq.autoQueryEnabled === true ? 'checked' : ''}>启用服务端定时自动查询（默认关闭；遵守间隔、日额度、失败重试与签收停止条件）</label>
           <div class="form-grid" style="margin-top:6px">
@@ -32318,6 +32369,23 @@ function pageSettings() {
       try { await api('PUT', '/api/settings/special-material-config', payload); await reload(); toast('专项物资配置已保存'); render(); }
       catch (err) { toast(err.message || '保存失败', 'error'); }
     };
+    if($('#ipTqProvider')){
+      const provider=$('#ipTqProvider');
+      provider.onchange=()=>{
+        $('#ipManualInfo').hidden=provider.value!=='manual';
+        $('#ipKdnInfo').hidden=provider.value!=='kdn';
+        $('#ipKd100Panel').hidden=provider.value!=='kuaidi100';
+        $('#ipQueryPolicy').hidden=provider.value==='manual';
+      };
+      provider.onchange();
+      if($('#ipOpenKdn'))$('#ipOpenKdn').onclick=()=>{
+        const field=$('#kdEbid'),card=field.closest('.card');
+        card.hidden=false;
+        const section=field.closest('details');
+        if(section)section.open=true;
+        field.focus();card.scrollIntoView({block:'start'});
+      };
+    }
     if ($('#kd100SaveBtn')) $('#kd100SaveBtn').onclick = async () => {
       try {
         await api('PUT', '/api/settings/kuaidi100', {
@@ -38257,6 +38325,7 @@ function restoreDirtySettingsSnapshot(snap) {
       if (!el) return;
       if (f.type === 'checkbox') el.checked = !!f.val;
       else el.value = f.val;
+      if(el.id==='ipTqProvider')el.onchange?.();
     });
     card.dataset.dirty = '1';
     if (typeof card._syncDirtyUI === 'function') card._syncDirtyUI(true);
