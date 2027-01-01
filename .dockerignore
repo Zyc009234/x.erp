@@ -8,6 +8,7 @@
 !src/contract-richtext.js
 !src/category-sku-rules.js
 !src/product-misentry.js
+!src/demo-seed.js
 !src/gap-features.js
 !src/tax-money.js
 !src/currency.js

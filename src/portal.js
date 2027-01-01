@@ -28,13 +28,19 @@ const reg = new DatabaseSync(path.join(DATA_DIR, 'registry.db'));
 reg.exec(`
   PRAGMA journal_mode = WAL;
   PRAGMA busy_timeout = 5000;
-  CREATE TABLE IF NOT EXISTS companies (id TEXT PRIMARY KEY, code TEXT UNIQUE NOT NULL, name TEXT NOT NULL, dir TEXT NOT NULL, port INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created TEXT);
+  CREATE TABLE IF NOT EXISTS companies (id TEXT PRIMARY KEY, code TEXT UNIQUE NOT NULL, name TEXT NOT NULL, dir TEXT NOT NULL, port INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, is_demo INTEGER NOT NULL DEFAULT 0, created TEXT);
   CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, name TEXT, salt TEXT, hash TEXT, admin INTEGER NOT NULL DEFAULT 0, created TEXT);
   CREATE TABLE IF NOT EXISTS members (user_id TEXT NOT NULL, company_id TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user', PRIMARY KEY (user_id, company_id));
   CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id TEXT NOT NULL, company_id TEXT NOT NULL, company_token TEXT NOT NULL, expires INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS open_api_gateway_calls(id INTEGER PRIMARY KEY,time TEXT,request_id TEXT,path TEXT,ip TEXT,code TEXT);
   CREATE TABLE IF NOT EXISTS portal_meta (key TEXT PRIMARY KEY, value TEXT);
 `);
+try {
+  const coCols = reg.prepare('PRAGMA table_info(companies)').all().map(r => r.name);
+  if (!coCols.includes('is_demo')) {
+    reg.exec('ALTER TABLE companies ADD COLUMN is_demo INTEGER NOT NULL DEFAULT 0');
+  }
+} catch (e) {}
 const getPortalMeta = (key, def = null) => {
   const row = reg.prepare('SELECT value FROM portal_meta WHERE key = ?').get(key);
   return row ? row.value : def;
@@ -580,10 +586,22 @@ function waitCompany(port, timeout = 15000) {
     attempt();
   });
 }
-function initCompany(c, adminPwd) {
+function initCompany(c, adminPwd, opts = {}) {
   fs.mkdirSync(c.dir, { recursive: true });
+  const env = { ...process.env, XERP_COMPANY_CODE: c.code, XERP_COMPANY: c.name };
+  if (opts && opts.isDemo) {
+    delete env.XERP_NO_DEMO;
+    delete env.XERP_REQUIRE_INIT_PASSWORD;
+    delete env.XERP_ADMIN_PASSWORD;
+    env.XERP_INIT_DEMO_LEDGER = '1';
+    env.XERP_PORTAL_INIT_DEMO = '1';
+  } else {
+    env.XERP_NO_DEMO = '1';
+    if (process.platform === 'win32' && arg('admin-password-file') && c.code === 'default') env.XERP_REQUIRE_INIT_PASSWORD = '1';
+    if (adminPwd) env.XERP_ADMIN_PASSWORD = adminPwd;
+  }
   const r = spawnSync(process.execPath, [...CHILD_EXEC_ARGS, SERVER, '--data', c.dir, '--port', String(c.port), '--init'], {
-    stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8', env: { ...process.env, XERP_NO_DEMO: '1', ...(process.platform==='win32'&&arg('admin-password-file')&&c.code==='default'?{XERP_REQUIRE_INIT_PASSWORD:'1'}:{}), XERP_COMPANY_CODE: c.code, XERP_COMPANY: c.name, ...(adminPwd ? { XERP_ADMIN_PASSWORD: adminPwd } : {}) },
+    stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8', env,
   });
   if (r.status !== 0) {
     log('账套初始化失败', c.code, (r.stderr || '').trim().slice(0, 300));
@@ -591,6 +609,52 @@ function initCompany(c, adminPwd) {
   }
   return true;
 }
+function syncUserHashesToCompany(c) {
+  if (!c || !fs.existsSync(path.join(c.dir, 'erp.db'))) return;
+  const admins = reg.prepare('SELECT * FROM users WHERE admin = 1').all();
+  if (!admins.length) return;
+  const cdb = companyDb(c);
+  try {
+    for (const u of admins) {
+      const existing = cdb.prepare('SELECT id FROM users WHERE username = ?').get(u.username);
+      if (existing) {
+        cdb.prepare('UPDATE users SET salt = ?, hash = ?, name = ?, disabled = 0, role = ? WHERE id = ?')
+          .run(u.salt, u.hash, u.name || u.username, 'admin', existing.id);
+      } else {
+        cdb.prepare('INSERT INTO users (id, username, name, role, salt, hash, disabled, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?)')
+          .run(uid('u'), u.username, u.name || u.username, 'admin', u.salt, u.hash, new Date().toISOString());
+      }
+      reg.prepare('INSERT OR IGNORE INTO members (user_id, company_id, role) VALUES (?, ?, ?)')
+        .run(u.id, c.id, 'admin');
+    }
+  } catch (e) {
+    log('同步管理员账号到账套失败', c.code, e.message);
+  } finally {
+    cdb.close();
+  }
+}
+async function callCompanyDemoApi(c, actor, method, apiPath, reqBody) {
+  let ct = null;
+  try {
+    const cu = ensureCompanyUser(c, actor, 'admin', null, { allowReenable: true });
+    ct = mintCompanyToken(c, cu.id);
+    const resp = await fetch(`http://127.0.0.1:${c.port}${apiPath}`, {
+      method,
+      headers: {
+        Authorization: 'Bearer ' + ct,
+        ...(reqBody !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: reqBody !== undefined ? JSON.stringify(reqBody) : undefined,
+      signal: AbortSignal.timeout(20000),
+    });
+    const data = await resp.json().catch(() => ({}));
+    return { status: resp.status, data };
+  } finally {
+    if (ct) revokeCompanyToken(c, ct);
+  }
+}
+const demoCompanyRow = () => reg.prepare("SELECT * FROM companies WHERE is_demo = 1 OR code = 'demo' ORDER BY is_demo DESC LIMIT 1").get();
+const pubCoList = userId => memberships(userId).map(x => ({ code: x.code, name: x.name, isDemo: !!x.is_demo }));
 function portFree(port) {
   return new Promise(resolve => {
     const probe = net.createServer();
@@ -602,6 +666,7 @@ function portFree(port) {
 async function nextPort(exceptId, preferredPort) {
   const used = new Set(reg.prepare('SELECT id, port FROM companies WHERE enabled = 1').all()
     .filter(c => c.id !== exceptId).map(c => c.port));
+  used.add(PORT);
   if (preferredPort >= BASE_PORT && !used.has(preferredPort) && await portFree(preferredPort)) return preferredPort;
   const max = reg.prepare('SELECT MAX(port) AS p FROM companies').get().p || 0;
   let port = Math.max(BASE_PORT, max + 1);
@@ -724,7 +789,7 @@ function sessionOf(req) {
   return s;
 }
 function loginPayload(user, c, companyUserId = null) {
-  const list = memberships(user.id).filter(x => !isUserDisabledInCompany(x, user.username)).map(x => ({ code: x.code, name: x.name }));
+  const list = memberships(user.id).filter(x => !isUserDisabledInCompany(x, user.username)).map(x => ({ code: x.code, name: x.name, isDemo: !!x.is_demo }));
   let mustChangePwd = false;
   try {
     const cdb = companyDb(c);
@@ -740,7 +805,7 @@ function loginPayload(user, c, companyUserId = null) {
       }
     } finally { cdb.close(); }
   } catch {}
-  return { token: '', mustChangePwd, company: { code: c.code, name: c.name }, user: { username: user.username, name: user.name || user.username, admin: !!user.admin, ...(mustChangePwd ? { mustChangePwd: true } : {}) }, companies: list };
+  return { token: '', mustChangePwd, company: { code: c.code, name: c.name, isDemo: !!c.is_demo }, user: { username: user.username, name: user.name || user.username, admin: !!user.admin, ...(mustChangePwd ? { mustChangePwd: true } : {}) }, companies: list };
 }
 
 const loginFails = new Map();
@@ -945,12 +1010,195 @@ const server = http.createServer(async (req, res) => {
         });
       }
     }
+    if (p === '/api/portal/demo/status' && req.method === 'GET') {
+      if (!sess) return json(res, 401, { error: '登录已失效' });
+      const me = reg.prepare('SELECT * FROM users WHERE id = ?').get(sess.user_id);
+      if (!me || !canManage(me, sess.company_id)) return json(res, 403, { error: '只有管理员能查看示例账套状态' });
+      const curCo = companyById(sess.company_id);
+      const demoCo = demoCompanyRow();
+      const metaState = getPortalMeta('demo_ledger_state', demoCo ? (demoCo.enabled ? 'active' : 'cleared') : 'not_created');
+      const clearedAt = getPortalMeta('demo_ledger_cleared_at', '');
+      const lastBackupFile = getPortalMeta('demo_ledger_last_backup', '');
+      const backupAvailable = !!(demoCo && lastBackupFile && /^pre-clear-demo-\d+\.db$/.test(lastBackupFile) && fs.existsSync(path.join(demoCo.dir, 'backups', lastBackupFile)));
+      let childStatus = null;
+      if (demoCo && demoCo.enabled) {
+        try {
+          const r = await callCompanyDemoApi(demoCo, me, 'GET', '/api/demo/status');
+          if (r.status === 200) childStatus = r.data;
+        } catch (e) {}
+      }
+      const effectiveState = childStatus ? childStatus.state : (demoCo && !demoCo.enabled ? 'cleared' : metaState);
+      return json(res, 200, {
+        portal: true,
+        currentIsDemo: !!(curCo && curCo.is_demo),
+        currentCompanyCode: curCo ? curCo.code : 'default',
+        demoExists: !!demoCo,
+        demoEnabled: !!(demoCo && demoCo.enabled),
+        demoCode: demoCo ? demoCo.code : 'demo',
+        demoName: demoCo ? demoCo.name : '示例账套',
+        state: effectiveState,
+        seededCount: childStatus ? (childStatus.seededCount || 0) : 0,
+        seededAt: childStatus ? (childStatus.seededAt || '') : (getPortalMeta('demo_ledger_initialized_at', '') || ''),
+        clearedAt: (childStatus && childStatus.clearedAt) || clearedAt || '',
+        lastBackupFile: (childStatus && childStatus.lastBackupFile) || lastBackupFile || '',
+        backupAvailable: !!(backupAvailable || childStatus?.backupAvailable),
+        mixed: !!childStatus?.mixed,
+        mixedSummary: childStatus?.mixedSummary || { mixed: false, addedCount: 0, modifiedCount: 0, extraImagesCount: 0, ecommerceCount: 0, totalMixed: 0, byCollection: [] },
+        canClear: !!(demoCo && demoCo.enabled && childStatus && childStatus.canClear),
+      });
+    }
+    if (p === '/api/portal/demo/clear' && req.method === 'POST') {
+      if (!sess) return json(res, 401, { error: '登录已失效' });
+      const me = reg.prepare('SELECT * FROM users WHERE id = ?').get(sess.user_id);
+      if (!me || !canManage(me, sess.company_id)) return json(res, 403, { error: '只有管理员能清空示例数据' });
+      const b = await body(req);
+      if (b.confirm !== 'CLEAR_DEMO') return json(res, 400, { error: '请确认清空示例数据操作' });
+      const demoCo = demoCompanyRow();
+      if (!demoCo) return json(res, 404, { error: '未找到独立的示例账套' });
+      if (!demoCo.is_demo) return json(res, 403, { error: '目标账套不是示例账套，禁止执行清空示例操作' });
+      if (!demoCo.enabled) {
+        return json(res, 200, { ok: true, alreadyCleared: true, clearedAt: getPortalMeta('demo_ledger_cleared_at', ''), backupFile: getPortalMeta('demo_ledger_last_backup', ''), companies: pubCoList(me.id) });
+      }
+      const clearRes = await callCompanyDemoApi(demoCo, me, 'POST', '/api/demo/clear', { confirm: 'CLEAR_DEMO' });
+      if (clearRes.status !== 200) {
+        return json(res, clearRes.status || 500, clearRes.data || { error: '清空示例数据失败' });
+      }
+      const backupFile = clearRes.data.backupFile || clearRes.data.lastBackupFile || '';
+      const clearedAt = clearRes.data.clearedAt || new Date().toISOString();
+      setPortalMeta('demo_ledger_state', 'cleared');
+      setPortalMeta('demo_ledger_cleared_at', clearedAt);
+      if (backupFile) setPortalMeta('demo_ledger_last_backup', backupFile);
+      reg.prepare('UPDATE companies SET enabled = 0 WHERE id = ?').run(demoCo.id);
+      let switchedToDefault = false;
+      let nextCompanyPayload = null;
+      const defCo = companyByCode('default');
+      if (sess.company_id === demoCo.id && defCo) {
+        const cu = ensureCompanyUser(defCo, me, memberOf(me.id, defCo.id)?.role || 'admin', null, { allowReenable: true });
+        const ct = mintCompanyToken(defCo, cu.id);
+        reg.prepare('UPDATE sessions SET company_id = ?, company_token = ? WHERE token = ?').run(defCo.id, ct, sess.token);
+        switchedToDefault = true;
+        nextCompanyPayload = { code: defCo.code, name: defCo.name, isDemo: !!defCo.is_demo };
+      }
+      reg.prepare('DELETE FROM sessions WHERE company_id = ?').run(demoCo.id);
+      await stopCompany(demoCo);
+      return json(res, 200, {
+        ok: true,
+        backupFile,
+        clearedAt,
+        switchedToDefault,
+        ...(nextCompanyPayload ? { company: nextCompanyPayload } : {}),
+        companies: pubCoList(me.id),
+      });
+    }
+    if (p === '/api/portal/demo/enable' && req.method === 'POST') {
+      if (!sess) return json(res, 401, { error: '登录已失效' });
+      const me = reg.prepare('SELECT * FROM users WHERE id = ?').get(sess.user_id);
+      if (!me || !canManage(me, sess.company_id)) return json(res, 403, { error: '只有管理员能启用示例账套' });
+      let demoCo = demoCompanyRow();
+      if (demoCo && !demoCo.is_demo) return json(res, 403, { error: '编码 demo 已被正式账套占用，无法创建示例账套' });
+      if (!demoCo) {
+        const id = uid('co');
+        const dir = path.join(DATA_DIR, 'companies', 'demo');
+        const port = await nextPort(null, BASE_PORT + 1);
+        reg.prepare('INSERT INTO companies (id, code, name, dir, port, enabled, is_demo, created) VALUES (?,?,?,?,?,1,1,?)')
+          .run(id, 'demo', '示例账套', dir, port, new Date().toISOString());
+        demoCo = companyById(id);
+        const okInit = initCompany(demoCo, '', { isDemo: true });
+        if (!okInit) {
+          reg.prepare('DELETE FROM companies WHERE id = ?').run(id);
+          return json(res, 500, { error: '示例账套初始化失败，请查看服务器日志' });
+        }
+        syncUserHashesToCompany(demoCo);
+        startCompany(demoCo);
+        if (!await waitCompany(demoCo.port)) return json(res, 500, { error: '示例账套启动失败，请查看服务器日志' });
+      } else if (!demoCo.enabled) {
+        const port = await nextPort(demoCo.id, demoCo.port);
+        reg.prepare('UPDATE companies SET enabled = 1, port = ? WHERE id = ?').run(port, demoCo.id);
+        demoCo = companyById(demoCo.id);
+        if (!fs.existsSync(path.join(demoCo.dir, 'erp.db'))) {
+          initCompany(demoCo, '', { isDemo: true });
+        }
+        syncUserHashesToCompany(demoCo);
+        startCompany(demoCo);
+        if (!await waitCompany(demoCo.port)) return json(res, 500, { error: '示例账套启动失败，请查看服务器日志' });
+        const enRes = await callCompanyDemoApi(demoCo, me, 'POST', '/api/demo/enable', {});
+        if (enRes.status !== 200) {
+          return json(res, enRes.status || 500, enRes.data || { error: '示例数据生成失败' });
+        }
+      } else {
+        const enRes = await callCompanyDemoApi(demoCo, me, 'POST', '/api/demo/enable', {});
+        if (enRes.status !== 200) {
+          return json(res, enRes.status || 500, enRes.data || { error: '示例数据生成失败' });
+        }
+      }
+      reg.prepare('INSERT OR IGNORE INTO members (user_id, company_id, role) VALUES (?,?,?)').run(me.id, demoCo.id, 'admin');
+      setPortalMeta('demo_ledger_state', 'active');
+      setPortalMeta('demo_ledger_code', demoCo.code);
+      setPortalMeta('demo_ledger_initialized_at', new Date().toISOString());
+      return json(res, 200, {
+        ok: true,
+        company: { code: demoCo.code, name: demoCo.name, isDemo: true },
+        companies: pubCoList(me.id),
+      });
+    }
+    const demoBackupMatch = /^\/api\/portal\/demo\/backup\/(pre-clear-demo-\d+\.db)$/.exec(p);
+    if (demoBackupMatch && req.method === 'GET') {
+      if (!sess) return json(res, 401, { error: '登录已失效' });
+      const me = reg.prepare('SELECT * FROM users WHERE id = ?').get(sess.user_id);
+      if (!me || !canManage(me, sess.company_id)) return json(res, 403, { error: '只有管理员能下载示例账套备份' });
+      const demoCo = demoCompanyRow();
+      if (!demoCo || !demoCo.is_demo) return json(res, 404, { error: '未找到示例账套备份' });
+      const fname = demoBackupMatch[1];
+      const bkpRoot = path.resolve(demoCo.dir, 'backups');
+      const fullPath = path.resolve(bkpRoot, fname);
+      if (!fullPath.startsWith(bkpRoot + path.sep) || !fs.existsSync(fullPath)) return json(res, 404, { error: '备份文件不存在' });
+      const stat = fs.statSync(fullPath);
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Disposition': `attachment; filename="${fname}"`,
+        'Content-Length': stat.size,
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      return fs.createReadStream(fullPath).pipe(res);
+    }
+    if (p === '/api/portal/demo/restore-backup' && req.method === 'POST') {
+      if (!sess) return json(res, 401, { error: '登录已失效' });
+      const me = reg.prepare('SELECT * FROM users WHERE id = ?').get(sess.user_id);
+      if (!me || !canManage(me, sess.company_id)) return json(res, 403, { error: '只有管理员能恢复示例账套备份' });
+      const b = await body(req);
+      const fname = String(b.name || '');
+      if (!/^pre-clear-demo-\d+\.db$/.test(fname) || b.confirm !== fname) return json(res, 400, { error: '请确认要恢复的示例账套备份文件名' });
+      let demoCo = demoCompanyRow();
+      if (!demoCo || !demoCo.is_demo) return json(res, 404, { error: '未找到示例账套' });
+      const bkpRoot = path.resolve(demoCo.dir, 'backups');
+      const fullPath = path.resolve(bkpRoot, fname);
+      if (!fullPath.startsWith(bkpRoot + path.sep) || !fs.existsSync(fullPath)) return json(res, 404, { error: '备份文件不存在' });
+      if (!demoCo.enabled) {
+        const port = await nextPort(demoCo.id, demoCo.port);
+        reg.prepare('UPDATE companies SET enabled = 1, port = ? WHERE id = ?').run(port, demoCo.id);
+        demoCo = companyById(demoCo.id);
+        startCompany(demoCo);
+        if (!await waitCompany(demoCo.port)) return json(res, 500, { error: '示例账套启动失败，请查看服务器日志' });
+      }
+      const resRestore = await callCompanyDemoApi(demoCo, me, 'POST', `/api/local-backups/${encodeURIComponent(fname)}/restore`, { confirm: fname });
+      if (resRestore.status !== 200) {
+        return json(res, resRestore.status || 500, resRestore.data || { error: '恢复示例账套备份失败' });
+      }
+      syncUserHashesToCompany(demoCo);
+      setPortalMeta('demo_ledger_state', 'active');
+      return json(res, 200, {
+        ok: true,
+        company: { code: demoCo.code, name: demoCo.name, isDemo: true },
+        companies: pubCoList(me.id),
+      });
+    }
     if (p === '/api/portal/companies' && req.method === 'GET') {
       if (!sess) return json(res, 401, { error: '登录已失效' });
       const me = reg.prepare('SELECT * FROM users WHERE id = ?').get(sess.user_id);
       const mine = memberOf(me.id, sess.company_id);
       if (!me.admin && (!mine || mine.role !== 'admin')) return json(res, 403, { error: '只有管理员能管理公司' });
-      const allCos = reg.prepare('SELECT id, code, name, enabled, created FROM companies ORDER BY created').all();
+      const allCos = reg.prepare('SELECT id, code, name, enabled, is_demo, created FROM companies ORDER BY created').all().map(c => ({ ...c, isDemo: !!c.is_demo }));
       const visible = me.admin ? allCos : allCos.filter(c => canManage(me, c.id));
       return json(res, 200, { companies: visible });
     }
@@ -972,7 +1220,7 @@ const server = http.createServer(async (req, res) => {
       reg.prepare('INSERT INTO members (user_id, company_id, role) VALUES (?,?,?)').run(me.id, id, 'admin');
       startCompany(c);
       if (!await waitCompany(c.port)) return json(res, 500, { error: '新公司已创建，但账套服务启动失败，请查看服务器日志' });
-      return json(res, 200, { ok: true, company: { id, code, name }, companies: memberships(me.id).map(x => ({ code: x.code, name: x.name })) });
+      return json(res, 200, { ok: true, company: { id, code, name, isDemo: false }, companies: pubCoList(me.id) });
     }
     const coMatch = /^\/api\/portal\/companies\/([a-z0-9_-]{2,20})$/.exec(p);
     if (coMatch && req.method === 'PUT') {
@@ -1002,7 +1250,7 @@ const server = http.createServer(async (req, res) => {
         startCompany(updated);
         if (!await waitCompany(updated.port)) return json(res, 500, { error: '公司已启用，但账套服务启动失败' });
       }
-      return json(res, 200, { ok: true, companies: memberships(me.id).map(x => ({ code: x.code, name: x.name })) });
+      return json(res, 200, { ok: true, companies: pubCoList(me.id) });
     }
     if (coMatch && req.method === 'DELETE') {
       if (!sess) return json(res, 401, { error: '登录已失效' });
@@ -1012,17 +1260,31 @@ const server = http.createServer(async (req, res) => {
       if (!me.admin && !canManage(me, c.id)) return json(res, 403, { error: '只有管理员能删除公司' });
       if (c.code === 'default') return json(res, 400, { error: '默认公司不能删除' });
       if (c.id === sess.company_id) return json(res, 400, { error: '不能删除当前正在使用的公司，请先切换到其他公司' });
+      if (c.is_demo && c.enabled) {
+        const st = await callCompanyDemoApi(c, me, 'GET', '/api/demo/status');
+        if (st.status === 200 && st.data?.mixed) {
+          return json(res, 409, {
+            error: '检测到示例账套中存在您新增或修改的记录，已禁止直接删除以防误删。请先导出备份或将业务数据迁移至正式账套。',
+            code: 'DEMO_MIXED_USER_DATA',
+            mixedSummary: st.data.mixedSummary,
+          });
+        }
+      }
       reg.prepare('UPDATE companies SET enabled = 0 WHERE id = ?').run(c.id);
       reg.prepare('DELETE FROM sessions WHERE company_id = ?').run(c.id);
       reg.prepare('DELETE FROM members WHERE company_id = ?').run(c.id);
       await stopCompany(c);
       reg.prepare('DELETE FROM companies WHERE id = ?').run(c.id);
+      if (c.is_demo) {
+        setPortalMeta('demo_ledger_state', 'cleared');
+        setPortalMeta('demo_ledger_cleared_at', new Date().toISOString());
+      }
       const safeBase = path.resolve(DATA_DIR, 'companies') + path.sep;
       const targetDir = path.resolve(c.dir);
       if (targetDir.startsWith(safeBase)) {
         try { fs.rmSync(targetDir, { recursive: true, force: true }); } catch (e) {}
       }
-      return json(res, 200, { ok: true, companies: memberships(me.id).map(x => ({ code: x.code, name: x.name })) });
+      return json(res, 200, { ok: true, companies: pubCoList(me.id) });
     }
     if (p === '/api/portal/users' && req.method === 'GET') {
       if (!sess) return json(res, 401, { error: '登录已失效' });
@@ -1407,6 +1669,10 @@ async function boot() {
     return listenPortal();
   }
   const existingUserCount = reg.prepare('SELECT COUNT(*) AS n FROM users').get().n;
+  const existingCompanyCount = reg.prepare('SELECT COUNT(*) AS n FROM companies').get().n;
+  const hadLegacyStandaloneDb = fs.existsSync(path.join(DATA_DIR, 'erp.db'));
+  const savedDemoState = getPortalMeta('demo_ledger_state', null);
+  const isFreshPortalInstall = existingUserCount === 0 && existingCompanyCount === 0 && !hadLegacyStandaloneDb && !savedDemoState;
   const def = ensureDefaultCompany();
   if (!isPathInsidePortalRoot(def.dir)) {
     setupBlockedReason = '默认账套路径超出授权数据目录根目录，已禁止启动服务';
@@ -1467,6 +1733,32 @@ async function boot() {
       setupBlocked = true;
       return listenPortal();
     }
+  }
+  if (isFreshPortalInstall && process.env.XERP_NO_DEMO_LEDGER !== '1') {
+    try {
+      const demoId = uid('co');
+      const demoDir = path.join(DATA_DIR, 'companies', 'demo');
+      const demoPort = await nextPort(null, BASE_PORT + 1);
+      reg.prepare('INSERT INTO companies (id, code, name, dir, port, enabled, is_demo, created) VALUES (?,?,?,?,?,1,1,?)')
+        .run(demoId, 'demo', '示例账套', demoDir, demoPort, new Date().toISOString());
+      const demoCo = companyById(demoId);
+      const demoInitOk = initCompany(demoCo, '', { isDemo: true });
+      if (demoInitOk) {
+        syncUserHashesToCompany(demoCo);
+        setPortalMeta('demo_ledger_state', 'active');
+        setPortalMeta('demo_ledger_code', 'demo');
+        setPortalMeta('demo_ledger_initialized_at', new Date().toISOString());
+        log('首次安装：已创建独立「示例账套」（正式账套保持干净为空）');
+      } else {
+        reg.prepare('DELETE FROM companies WHERE id = ?').run(demoId);
+        setPortalMeta('demo_ledger_state', 'init_failed');
+        log('首次安装：示例账套初始化失败，正式账套正常运行');
+      }
+    } catch (e) {
+      log('首次安装：创建示例账套异常（正式账套不受影响）', e.message);
+    }
+  } else if (!savedDemoState) {
+    setPortalMeta('demo_ledger_state', 'existing_skipped');
   }
   const enabledAll = reg.prepare('SELECT * FROM companies WHERE enabled = 1').all();
   const postCheck = validatePortalLedgers(enabledAll, DATA_DIR, { requireExistingForEnabled: false });

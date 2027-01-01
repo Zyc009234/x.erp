@@ -81,9 +81,10 @@ test('#142 T11: post-receipt freight adjustment 650 -> 945 (+295) splits accurat
   assert.equal(adj.data.lines[0].soldQty, 60);
   assert.equal(adj.data.lines[0].newCost, 19.45);
 
-  // Verify adjustment list API returns the record
+  // Verify adjustment list API returns the record (excluding seeded demo_ samples)
   const listRes = await req('GET', '/api/landed-cost-adjustments', undefined, token);
   assert.equal(listRes.status, 200);
-  assert.equal(listRes.data.length, 1);
-  assert.equal(listRes.data[0].no, adj.data.no);
+  const mine = listRes.data.filter(x => !String(x?.id || '').startsWith('demo_'));
+  assert.equal(mine.length, 1);
+  assert.equal(mine[0].no, adj.data.no);
 });
