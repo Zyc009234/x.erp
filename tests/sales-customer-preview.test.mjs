@@ -11,7 +11,7 @@ function fixture() {
     discount:10,shippingFee:5,received:0};
   const perms = new Set(['sales','inv.print']);
   const controls = {};
-  const ctx = vm.createContext({db:{products:[],sales:[order]}, ME:{perms:[...perms]},
+  const ctx = vm.createContext({salesCurrency:()=>'CNY',db:{products:[],sales:[order]}, ME:{perms:[...perms]},
     partyById:()=>({name:'Buyer',phone:'SECRET'}),byId:(list,id)=>list.find(x=>x.id===id),
     can:k=>perms.has(k),canSalePrice:()=>perms.has('sales'),toast:()=>{},modalHead:()=>'',openModal:()=>{},
     $:key=>controls[key]??={},printHtml:()=>assert.fail('Unexpected print')});
@@ -19,6 +19,8 @@ function fixture() {
     vm.runInContext(source.split('\n').find(l=>l.startsWith('const '+name+' =')),ctx);
   }
   vm.runInContext(source.slice(source.indexOf('function customerSaleAllowed('),source.indexOf('function orderPrint(')),ctx);
+  vm.runInContext(source.slice(source.indexOf("const lineDoneQty ="),source.indexOf("const orderHasDocs =")),ctx);
+  vm.runInContext(source.split("\n").find(l=>l.startsWith("const isSalesKind =")),ctx);
   return {order,ctx,perms,controls,render:()=>ctx.customerSaleSheet(order).body};
 }
 
@@ -63,4 +65,41 @@ test('Preview and print recheck the current order and permissions',()=>{
   controls['#customerSalePrint'].onclick();
   ctx.db.sales=[];
   controls['#customerSalePrint'].onclick();
+});
+
+test('Fractional cents reconcile and fulfillment follows the order detail',()=>{
+  const {order,render}=fixture();
+  Object.assign(order,{status:'待发货',discount:0,shippingFee:0,items:[1,0,0].map(fulfilledQty=>({qty:1,price:0.333,fulfilledQty}))});
+  assert.match(render(),/部分发货.*0\.33<\/td>.*0\.34<\/td>.*0\.33<\/td>.*未收<\/span> <b>1.00/s);
+  Object.assign(order,{status:'已发货',earlyClosed:true,discount:0.1});
+  order.items.forEach(i=>i.lineClosed=true);
+  assert.match(render(),/已提前完结.*整单优惠.*0\.03.*未收<\/span> <b>0.30/s);
+});
+
+test('HTTP sales order with fractional-cent prices reconciles in the customer sheet', async t=>{
+  const {start}=await import('./helpers/open-api.mjs');
+  const h=await start();
+  t.after(()=>h.close());
+  await h.ok('PUT','/api/settings',{modules:['sales','products','parties','inventory'],orderApprove:{sales:false}});
+  const wh=(await h.ok('GET','/api/data')).data.warehouses[0].id;
+  const party=await h.ok('POST','/api/customers',{name:'Sample'});
+  const items=[];
+  for(let n=0;n<3;n++){
+    const product=await h.ok('POST','/api/products',{sku:'TEST-'+n,name:'Test '+n,unit:'件',price:0.333});
+    items.push({productId:product.id,qty:1,price:0.333,unit:'件'});
+  }
+  const sale=await h.ok('POST','/api/orders/sales',{wh,partyId:party.id,date:'2027-01-02',items});
+  const {ctx}=fixture();
+  const body=ctx.customerSaleSheet(sale).body;
+  assert.match(body,/0\.33<\/td>.*0\.34<\/td>.*0\.33<\/td>.*未收<\/span> <b>1.00/s);
+});
+
+test('Spanish customer sheet uses localized controls and fulfillment labels',()=>{
+  const es=JSON.parse(readFileSync(new URL('../src/vendor/i18n-es.json',import.meta.url),'utf8'));
+  const {ctx,order}=fixture();
+  ctx.XerpI18n={getLanguage:()=> 'es',text:key=>es[key]||key};
+  Object.assign(order,{received:175,earlyClosed:true});
+  const sheet=ctx.customerSaleSheet(order);
+  assert.equal(sheet.back,'Volver');
+  assert.match(sheet.body,/Cierre anticipado.*Pagado en su totalidad/s);
 });
