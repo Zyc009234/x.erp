@@ -120,7 +120,11 @@ exports.create=function(d){
   const stockTotals=new Map();
   const allItems=rows.flatMap(r=>{
     const col={sales:'sales',purchase:'purchases',stock:'stockDocs'}[r.kind];
-    const lines=col ? record(ctx,col,r.id).items : null;
+    const doc=col ? record(ctx,col,r.id) : null;
+    const lines=doc?.items;
+    const parentCol=r.kind==='stock' && {sales:'sales',purchase:'purchases'}[doc.srcOrderKind];
+    const sourceItems=parentCol && lines.some(i=>i.tax && !Object.hasOwn(i.tax,'inputUnitRate'))
+      ? get(parentCol,doc.srcOrderId)?.items : null;
     if(r.kind==='stock'){
       let netCents=0,taxCents=0,freight=0,known=true;
       for(const {tax:t} of lines){
@@ -141,11 +145,7 @@ exports.create=function(d){
       const line=lines?.[index], tax=line?.tax;
       if(r.kind!=='stock')return {...item,docNo:r.no,tax};
       // Stock sale/cost may already reflect discounts or inventory valuation.
-      let grossUnit=null;
-      if(!line.bundleProductId && tax?.inputPrice!=null && tax.inputPrice!=='' &&
-         ['inclusive','exclusive'].includes(tax.inputMode) && Number.isInteger(tax.rateBps)){
-        try{grossUnit=money.grossUnit(tax.inputPrice,tax.inputMode,tax.rateBps);}catch{ /* incomplete historical price */ }
-      }
+      const grossUnit=money.stockContractGrossUnit(line,sourceItems);
       return {...item,docNo:r.no,tax,grossUnit};
     });
   });

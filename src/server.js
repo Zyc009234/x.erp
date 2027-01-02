@@ -4156,6 +4156,7 @@ function syncSalesSettlementDocs(o) {
       if(line.tax && used[k]+item.qty>line.qty+1e-8)fail('税价订单不能超量履约',409);
       for(const key of ['grossCents','netCents','taxCents','deductibleCents','inventoryCents','freightGrossCents','freightNetCents'])tax[key]=base[key]==null?null:money.portion(base[key],used[k]+item.qty,line.qty)-money.portion(base[key],used[k],line.qty);
       tax.taxCents=tax.netCents==null?null:tax.grossCents-tax.netCents;used[k]+=item.qty;
+      tax.inputUnitRate=money.snapshotRate(line);
       item.tax=tax;item.sale=tax.grossCents/100/item.qty;if(item.rate)item.usale=item.sale*item.rate;
     }
     put('stockDocs',doc);

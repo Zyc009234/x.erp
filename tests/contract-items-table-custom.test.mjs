@@ -1328,3 +1328,48 @@ test('Template sample line tax reconciles with header, unknown price stays unkno
   assert.equal(cv.itemTaxValue({...rows[0],grossUnit:null},'grossPrice'),cv.TAX_UNCLEAR_TEXT);
   assert.equal(cv.itemTaxValue({tax:null},'taxCents'),cv.TAX_UNCLEAR_TEXT);
 });
+
+test('Stock contracts convert the quoted gross price to the shipment unit for both directions', async t=>{
+  const s=await startServer(t);
+  const post=(url,data)=>s.ok('POST',url,data,s.adminTok);
+  const load=async()=>(await s.ok('GET','/api/data',undefined,s.adminTok)).data;
+  const wh=(await load()).warehouses[0].id;
+  const product=await post('/api/products',{name:'Valve',sku:'BOX10',unit:'件',units:[{name:'箱',rate:10}],stock:100,price:10,cost:5});
+  const tpl=await post('/api/contract-layouts',{name:'Units',kind:'通用合同',bodyFormat:'richtext',
+    bodyHtml:'<table><tbody><tr data-ct-repeat="items"><td>{{item_qty}} {{item_unit}} | {{item_grossPrice}} | {{item_grossCents}} | {{item_netCents}} | {{item_taxCents}}</td></tr></tbody></table>',idempotencyKey:'test-unit-template'});
+  for(const sales of [true,false]){
+    const party=await post(sales?'/api/customers':'/api/suppliers',{name:'Sample'});
+    const path='/api/orders/'+(sales?'sales':'purchase');
+    for(const box of [true,false]){
+      const order=await post(path,{partyId:party.id,wh,date:todayStr(),discount:box?0:11.3,
+        items:[{productId:product.id,unit:box?'箱':'件',qty:box?1:20,price:box?100:10,taxMode:'exclusive',taxRate:13}]});
+      const seen=new Set();
+      for(let part=0;part<2;part++){
+        await post(path+'/'+order.id+(sales?'/ship':'/inbound'),{date:todayStr(),items:[{line:0,lineId:order.items[0].lineId,productId:product.id,unit:box?'件':'箱',qty:box?5:1}]});
+        const stock=(await load()).stockDocs.find(d=>d.srcOrderId===order.id&&!seen.has(d.id));
+        seen.add(stock.id);
+        const contract=await post('/api/contracts/from-documents',{kind:sales?'销售合同':'采购合同',tplId:tpl.id,links:[{kind:'stock',id:stock.id}],idempotencyKey:'unit-'+stock.id});
+        assert.ok(contract.contentHtml.includes(box?'5 件 | 11.30 | 56.50 | 50.00 | 6.50':'1 箱 | 113.00 | 107.35 | 95.00 | 12.35'),contract.contentHtml);
+      }
+    }
+  }
+});
+
+test('Stock price prefers frozen rates, falls back to matching historic line, never infers from totals',()=>{
+  const {stockContractGrossUnit:price}=require('../src/tax-money.js');
+  const tax={inputPrice:'100',inputMode:'exclusive',rateBps:1300,grossCents:5085,netCents:4500,taxCents:585};
+  const source={lineId:'a',productId:'p',unit:'箱',rate:10,uqty:1,qty:10,tax};
+  const line={productId:'p',sourceLineId:'a',qty:5,tax};
+  assert.equal(price(line,[source]),11.3);
+  assert.equal(price({...line,unit:'箱',uqty:1,rate:10},[source]),113);
+  assert.equal(price({...line,tax:{...tax,inputUnitRate:10}},[{...source,rate:20}]),11.3);
+  assert.equal(price({...line,tax:{...tax,inputUnitRate:10,inputMode:'inclusive',inputPrice:'113'}}),11.3);
+  assert.equal(price({...line,tax:{...tax,inputUnitRate:10,rateBps:0}}),10);
+  assert.equal(price({...line,tax:{...tax,inputUnitRate:10,rateBps:null}}),null);
+  assert.equal(price({...line,tax:{...tax,inputUnitRate:3,rateBps:0,inputPrice:'1'}}),0.333333);
+  assert.equal(price(line,[]),null);
+  assert.equal(price(line,[{...source,rate:undefined}]),null);
+  assert.equal(price(line,[{...source,productId:'q'}]),null);
+  assert.equal(price({...line,unit:'箱'},[source]),null);
+  assert.equal(price({...line,tax:{...tax,inputUnitRate:null}},[source]),null);
+});
