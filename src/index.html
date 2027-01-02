@@ -1171,6 +1171,51 @@ html.mobile-edition .mob-hub-btn svg.i{width:19px;height:19px;color:var(--mob-te
   .pdf-tb{padding:4px 6px;gap:4px}
   .pdf-stage{height:48vh;min-height:150px;padding:4px}
 }
+/* Let the company picker yield space to the actions before wrapping the bar. */
+@media screen {
+  .top-actions #portalCo{min-width:0;max-width:clamp(9rem,16vw,20rem)}
+  #portalCo .company-label{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #portalCo svg{flex:none}
+  .topbar .top-actions{flex-shrink:1;flex-wrap:wrap}
+  .topbar .user{min-width:0;overflow-wrap:anywhere}
+}
+@media screen and (min-width:1181px){
+  .topbar .crumb{flex:1 1 64px}
+  .topbar #uxHelpTools{flex:none}
+}
+@media screen and (max-width:1180px){
+  .topbar,html.mobile .topbar{height:auto;min-height:44px;padding:5px 10px;gap:5px;flex-wrap:wrap}
+  .topbar .top-actions{max-width:100%;gap:4px;flex:1 1 300px}
+  .topbar .crumb{flex:0 1 auto;max-width:24%}
+  .topbar .crumb small,.topbar .conn span,.topbar .user div:last-child{display:none}
+  .topbar #uxHelpTools{gap:4px;max-width:100%;margin-left:auto;flex-wrap:wrap}
+  .topbar .gsearch{min-width:0;flex:1 1 120px}
+  .card-head>div,.form-grid>.span2{flex-wrap:wrap}
+  .form-grid #pAgriQr{flex-basis:100%!important;min-width:0}
+  [data-act="dashAlertTab"],.card-head .btn,.form-grid>.span2>.btn{max-width:100%;white-space:normal;overflow-wrap:anywhere;height:auto;min-height:32px}
+  .card-head,.m-head,.m-foot{flex-wrap:wrap}
+  .card-head>*,.page-head>*,.tb-left,.tb-right,.welcome>*,.form-grid>*,.doc-info>*,.m-head>*,.m-foot>*{min-width:0;max-width:100%;overflow-wrap:anywhere}
+  .table-wrap{min-width:0;max-width:100%;overflow-x:auto}
+  .dash-theme-seg{max-width:100%;flex-wrap:wrap}
+  .dash-theme-seg button{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+  .field input,.field select,.field textarea{min-width:0;max-width:100%}
+  .grid>.card,.grid>.kpi,.m-body{min-width:0}
+}
+@media screen and (max-width:768px){
+  .topbar .top-actions{order:1;flex:1 1 100%;justify-content:flex-end}
+  .topbar .crumb{flex:1 1 0;max-width:none}
+  .topbar #uxHelpTools{flex-shrink:1;min-width:0}
+  .topbar .top-actions #portalCo{flex:1 1 84px;max-width:100%;margin-right:auto}
+  .topbar .conn{padding:0 3px}
+  .topbar .icon-btn{width:32px;height:32px}
+  .form-grid,.doc-info,html.mobile .form-grid,html.mobile .doc-info{grid-template-columns:minmax(0,1fr)}
+  .toolbar .tb-left,.toolbar .tb-right{min-width:0;flex-wrap:wrap}
+  .toolbar .tb-left .btn,.toolbar .tb-right .btn,.modal .m-foot .btn,.welcome .btn{max-width:100%;white-space:normal;overflow-wrap:anywhere;height:auto}
+  .toolbar .tb-left .btn,.toolbar .tb-right .btn{min-height:44px}
+  .modal .m-foot .btn,.welcome .btn{min-height:36px}
+  .welcome{padding:16px;gap:12px}
+  .welcome .tb-right{justify-content:flex-start;margin-left:0}
+}
 </style>
 </head>
 <body>
@@ -2923,7 +2968,7 @@ function setupPortalUI(initial = false) {
   if (PORTAL_COMPANIES.length > 0) {
     btn.style.display = '';
     const isDemo = !!(PORTAL_COMPANY && PORTAL_COMPANY.isDemo);
-    btn.innerHTML = ic('warehouse') + esc(PORTAL_COMPANY ? PORTAL_COMPANY.name : '切换公司') + (isDemo ? ' <span class="badge orange plain" style="margin-left:4px">演示</span>' : '');
+    btn.innerHTML = ic('warehouse') + '<span class="company-label">' + esc(PORTAL_COMPANY ? PORTAL_COMPANY.name : '切换公司') + '</span>' + (isDemo ? ' <span class="badge orange plain" style="margin-left:4px">演示</span>' : '');
     btn.title = PORTAL_COMPANIES.length > 1 ? '切换公司（账套）' : '当前公司账套';
     btn.onclick = openCompanySwitch;
   } else btn.style.display = 'none';
