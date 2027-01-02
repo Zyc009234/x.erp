@@ -1064,9 +1064,14 @@ function createInboundParcels(deps) {
 
   // Original dimensions are immutable. Subsequent measurements append a revision.
   const measurement = a => {
-    const [length,width,height,kg]=['length','width','height','kg'].map(k=>Number(a[k]));
-    if(![length,width,height,kg].every(v=>v>0&&v<=100000))fail('请核对箱规');
-    return {length,width,height,kg,cbm:+(length*width*height/1e6).toFixed(9)};
+    const [length,width,height,weight]=['length','width','height','kg'].map(k=>{
+      if (a[k]==null || String(a[k]).trim()==='' || a[k]==='-') return null;
+      if (!/^\d+(?:\.\d{1,6})?$/.test(a[k]) || !(+a[k]>0 && +a[k]<=100000)) fail('请核对箱规');
+      return +a[k];
+    });
+    const average=a.weightKind==='average';
+    return {length,width,height,kg:average?null:weight,averageKg:average?weight:null,
+      cbm:length&&width&&height?+(length*width*height/1e6).toFixed(9):null};
   };
   function recordBoxes(ctx,p,boxes,leg){
     if(!boxes?.length)return;
@@ -1086,7 +1091,11 @@ function createInboundParcels(deps) {
     if (p?.status==='已撤回') fail('关联发货已撤回',409);
     const box=p?.boxes?.find(x=>x.id===ctx.body.boxId);
     if(!box||deps.lockedLeg(p))fail('请核对箱规',409);
-    box.checks.push({...measurement(ctx.body),at:nowIso(),by:ctx.user.name});
+    const current=box.checks.at(-1)||box.original;
+    const next=measurement(ctx.body);
+    if(!['length','width','height','kg'].some(k=>next[k]!=null))fail('请核对箱规');
+    for(const k of ['length','width','height','kg'])next[k]??=current[k];
+    box.checks.push({...measurement(next),at:nowIso(),by:ctx.user.name});
     appendLog(p,ctx,'measure',{note:box.id});
     put('inboundParcels',p);return box;
   }));
@@ -2040,6 +2049,7 @@ function createInboundParcels(deps) {
     deps.registerLeg(ctx,p,targetIdx,ctx.body?.leg);
     target.receiver = effReceiver;
     target.receivedAt = effAt;
+    target.piecesExplicit = Number.isFinite(pcRaw) && pcRaw>0;
     target.pieces = effPieces;
     target.note = effNote;
     target.confirmedBy = operatorName;
@@ -2827,6 +2837,9 @@ function createInboundParcels(deps) {
       fail('请填写实核包裹件数（须大于 0）', 400);
     }
     const verifiedPieces = Math.min(99999, Math.round(pcRaw));
+    const receivedBoxIds=b.receivedBoxIds;
+    if(receivedBoxIds!==undefined&&(!Array.isArray(receivedBoxIds)||receivedBoxIds.length!==verifiedPieces||
+       new Set(receivedBoxIds).size!==verifiedPieces||receivedBoxIds.some(id=>!p.boxes?.some(box=>box.id===id))))fail('请核对实收箱号');
     const expectedPieces = p.totalPieces || 1;
     const steps = Array.isArray(p.routeSteps) ? p.routeSteps : [];
 
@@ -2862,7 +2875,7 @@ function createInboundParcels(deps) {
       shortage: isShortage,
       invalidated: false,
       expectedPieces,
-      verifiedPieces,
+      verifiedPieces,receivedBoxIds,
       shortageQty: isShortage ? (expectedPieces - verifiedPieces) : 0,
       verifiedBy: ctx.user.name || ctx.user.username || '',
       verifiedAt: nowIso(),
@@ -2873,7 +2886,7 @@ function createInboundParcels(deps) {
       consolidationId: cons.id,
       consolidationCode: cons.code,
       expectedPieces,
-      verifiedPieces,
+      verifiedPieces,receivedBoxIds,
       note: isShortage
         ? `合并运输单 ${cons.code} 核对发现缺件（实核 ${verifiedPieces} / 应收 ${expectedPieces} 件，少 ${expectedPieces - verifiedPieces} 件）`
         : `合并运输单 ${cons.code} 最终核对通过（实核 ${verifiedPieces} 件）`,

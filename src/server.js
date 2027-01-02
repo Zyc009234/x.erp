@@ -306,7 +306,7 @@ function attendancePayrollGuard(old,next) {
 function audit(ctx, action, detail = '') { S.audit.run(new Date().toISOString(), ctx.user ? ctx.user.name : '-', action, String(detail).slice(0, 300), ctx.ip || ''); }
 
 /* ================= 业务常量 ================= */
-const COLS = ['parcelFees','documentFiles','priceRules','kits','contractConfirmations','orderDrafts', 'quotations', 'bankStatements', 'exchanges', 'productFields', 'returnReasons', 'gapRequests', 'demandUnits', 'purchaseRequests', 'purchaseRequestLinks', 'planReceiptLinks', 'purchaseBatches', 'landedCostAdjustments', 'glBooks', 'glSubjects', 'glPeriods', 'glVouchers', 'glEvents', 'glMappings', 'products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'scrapRecords', 'finance', 'warehouses', 'warehouseBins', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'grainVehicles', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'contractTpls', 'attendance', 'leaves', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'repairIntakeEntries', 'repairIntakes', 'productionOrders', 'productionRequests', 'outsourceOrders', 'mesWorkOrders', 'mesReports', 'schedules', 'todos', 'priceMonitors', 'adminSeals', 'adminSealLogs', 'adminVehicles', 'adminVehicleLogs', 'parcelStations', 'parcelRoutes', 'inboundParcels', 'parcelConsolidations', 'supplierShipments'];
+const COLS = ['parcelStatements','parcelFees','documentFiles','priceRules','kits','contractConfirmations','orderDrafts', 'quotations', 'bankStatements', 'exchanges', 'productFields', 'returnReasons', 'gapRequests', 'demandUnits', 'purchaseRequests', 'purchaseRequestLinks', 'planReceiptLinks', 'purchaseBatches', 'landedCostAdjustments', 'glBooks', 'glSubjects', 'glPeriods', 'glVouchers', 'glEvents', 'glMappings', 'products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'scrapRecords', 'finance', 'warehouses', 'warehouseBins', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'grainVehicles', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'contractTpls', 'attendance', 'leaves', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'repairIntakeEntries', 'repairIntakes', 'productionOrders', 'productionRequests', 'outsourceOrders', 'mesWorkOrders', 'mesReports', 'schedules', 'todos', 'priceMonitors', 'adminSeals', 'adminSealLogs', 'adminVehicles', 'adminVehicleLogs', 'parcelStations', 'parcelRoutes', 'inboundParcels', 'parcelConsolidations', 'supplierShipments'];
 const DATED = ['sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'transferDocs', 'shipments', 'shipBills', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'deliveries', 'invoices', 'grainDocs', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'attendance', 'payrolls', 'fixedAssets', 'engJobs', 'farmLogs', 'repairOrders', 'productionOrders', 'outsourceOrders', 'landedCostAdjustments'];
 const CATS = ['电子产品', '办公用品', '家居用品', '食品饮料'];
 const MAX_CATEGORIES = 10000;
@@ -13173,8 +13173,8 @@ function restore(ctx) {
     fail('备份 schemaVersion 格式不正确，禁止恢复', 400);
   }
   const schemaVer = b.schemaVersion != null ? Number(b.schemaVersion) : 1;
-  const LEGACY_OPT_COLS = new Set(['parcelFees','landedCostAdjustments', 'repairIntakeEntries', 'repairIntakes', 'parcelStations', 'parcelRoutes', 'inboundParcels', 'parcelConsolidations', 'supplierShipments']);
-  for (const c of ['parcelFees','repairIntakeEntries', 'repairIntakes', 'parcelStations', 'parcelRoutes', 'inboundParcels', 'parcelConsolidations', 'supplierShipments']) if (src[c] === undefined) src[c] = [];
+  const LEGACY_OPT_COLS = new Set(['parcelStatements','parcelFees','landedCostAdjustments', 'repairIntakeEntries', 'repairIntakes', 'parcelStations', 'parcelRoutes', 'inboundParcels', 'parcelConsolidations', 'supplierShipments']);
+  for (const c of ['parcelStatements','parcelFees','repairIntakeEntries', 'repairIntakes', 'parcelStations', 'parcelRoutes', 'inboundParcels', 'parcelConsolidations', 'supplierShipments']) if (src[c] === undefined) src[c] = [];
   const CORE_LEGACY_COLS = ['products', 'sales', 'purchases', 'stockDocs', 'stockLogs', 'customers', 'suppliers', 'finance', 'warehouses'];
   const required = schemaVer >= 2
     ? COLS
@@ -31143,6 +31143,58 @@ route('POST','/api/receipt-freight/:id/settle',ctx=>tx(()=>settleReceiptFreight(
   get('landedCostAdjustments',ctx.params.id)||fail('调整单不存在',404),ctx.body||{})),{perm:'purchase'});
 // Split once across all receipt lines, then post each receipt in the same transaction.
 // Quotes only. The receipt adjustment remains the sole posting and settlement source.
+// Financial evidence is only available through the existing purchase and cost scope.
+function statementScope(ctx){
+  if(!seesCost(ctx.perms)||!getMeta('settings',{}).inboundParcelConfig?.enabled)fail('需要成本权限',403);
+  const data=visibleData(ctx);
+  const c=data.parcelConsolidations.find(v=>v.id===ctx.params.id);
+  if(!c)fail('请核对运输批次',404);
+  const visible=new Set(data.purchases.map(p=>p.id));
+  const parcels=c.parcelIds.map(id=>get('inboundParcels',id));
+  if(parcels.some(p=>!p||p.archivedAt||p.status==='已撤回'||p.purchaseOrderId&&!visible.has(p.purchaseOrderId)))fail('请核对运输批次',403);
+  const history=list('parcelStatements').filter(x=>x.batchId===c.id).sort((a,b)=>b.version-a.version);
+  if(history.some(v=>v.orders.some(id=>!visible.has(id))))fail('请核对采购单及查看权限',403);
+  return {c,parcels,history,data};
+}
+const statementPath='/api/inbound-parcels/consolidations/:id/statements';
+route('GET',statementPath,ctx=>{
+  const {history}=statementScope(ctx);
+  return history.map(v=>({id:v.id,version:v.version,reference:v.input.reference,at:v.at,by:v.by,confirmed:v.confirmed}));
+},{perm:'purchase'});
+route('POST',statementPath,ctx=>tx(()=>{
+  const {c,parcels,history,data}=statementScope(ctx);
+  const {action,id,input,amount,note,stamp}=ctx.body;
+  const old=history.find(v=>v.id===id);
+  if(action==='view'&&old)return old;
+  if(action==='confirm'&&(!old||old!==history[0]||old.confirmed))fail('请刷新后核对',409);
+  const source=['confirm','check'].includes(action)?old?.input:input;
+  const carrier=data.suppliers.find(x=>x.id===source?.rule?.carrierId&&!x.off);
+  if(!carrier||!parcels.length)fail('请核对运输批次和货代');
+  const result=require('./parcel-statement').compare(c,parcels,source,fail);
+  const orders=[...new Set(parcels.map(p=>p.purchaseOrderId).filter(Boolean))];
+  const snapshot={result,orders,carrier:carrier.name,code:c.code,master:c.masterTrackingNo};
+  const digest=crypto.createHash('sha256').update(JSON.stringify([source,snapshot])).digest('hex');
+  const meta={at:new Date().toISOString(),by:ctx.user.name||ctx.user.username,operatorId:ctx.user.id};
+  if(action==='check'){
+    if(!old?.confirmed||old!==history[0]||old.stamp!==digest)fail('请重新预览',409);
+    return {ok:true};
+  }
+  if(action==='preview')return {...snapshot,stamp:digest,version:history.length};
+  if(action==='save'){
+    if(stamp!==digest||ctx.body.version!==history.length)fail('请刷新后核对',409);
+    if(history[0]?.stamp===digest)fail('该版本已保存',409);
+    const row={id:uid(),batchId:c.id,input:source,...snapshot,stamp:digest,version:history.length+1,...meta};
+    put('parcelStatements',row);
+    audit(ctx,'保存货代账单',c.code+' · '+row.id+' · V'+row.version);
+    return row;
+  }
+  if(action!=='confirm'||old.stamp!==digest||result.blocked||typeof note!=='string'||!note.trim()||note.length>300||
+     !/^\d{1,10}(?:\.\d{1,2})?$/.test(amount))fail('请复核运单、金额和备注',409);
+  old.confirmed={...meta,amount:String(amount),note};
+  put('parcelStatements',old);
+  audit(ctx,'人工核对货代账单',c.code+' · '+old.id+' · V'+old.version+' · '+result.rule.currency+' '+amount);
+  return old;
+}),{perm:'purchase'});
 function batchFee(c){return get('parcelFees',c.id+':-1');}
 function checkBatch(c){
   const r=batchFee(c);
@@ -31228,7 +31280,7 @@ function visibleLegs(data,ctx){
     const posted=posts.filter(a=>a.receiptFreight.leg?.id===r.id);
     const settlement=posted[0]?.receiptFreight;
     const carrierName=settlement?.carrierName||get('suppliers',r.carrierId)?.name||'';
-    return [{...r,carrierName,rate:settlement?.rate,paid:!!posted[0]?.paymentId,poIds:ids,poId:p.purchaseOrderId,tracking:p.trackingNo||p.waybillNo||p.id,
+    return [{...r,paymentId:posted[0]?.paymentId,carrierName,rate:settlement?.rate,paid:!!posted[0]?.paymentId,poIds:ids,poId:p.purchaseOrderId,tracking:p.trackingNo||p.waybillNo||p.id,
       shipment:get('supplierShipments',p.supplierShipmentId)?.no||'',posted:posted.length>0,
       receipts:posted.filter(a=>orders.has(a.purchaseId)).map(a=>a.lines?.[0]?.receiptDocNo)}];
   });
@@ -31304,7 +31356,7 @@ function postReceiptFreight(ctx, b, leg=null) {
     const pos=[...new Set(rows.map(r=>r.po.id))];
     const weights=pos.map(id=>members.filter(p=>p.purchaseOrderId===id).reduce((n,p)=>{
       if(leg.basis==='pcs')return n+p.totalPieces;
-      if(!p.boxes?.length)fail('请核对箱规');
+      if(!p.boxes?.length || p.boxes.some(b=>!((b.checks.at(-1)||b.original)[leg.basis]>0)))fail('请核对箱规');
       return n+p.boxes.reduce((a,b)=>a+Math.round((b.checks.at(-1)||b.original)[leg.basis]*1e6),0);
     },0));
     if(weights.some(w=>!Number.isSafeInteger(w)||w<=0))fail('请核对箱规');

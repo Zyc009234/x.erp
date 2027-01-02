@@ -21600,7 +21600,7 @@ function freightAccounts() {
   return '<option value="">—</option>'+acctOpts().map(([id,name])=>`<option value="${esc(id)}">${esc(name)}</option>`).join('');
 }
 function boxFields(){
-  return `<details class="span2"><summary>逐箱明细</summary><p>每行一组 · cm × cm × cm · kg · ${freightText('qty')} · 首程运费</p>
+  return `<details class="span2"><summary>逐箱明细</summary><p>每行一组 · cm × cm × cm · kg · ${freightText('qty')} · 首程运费</p><p>未知填 - · 同规格多箱请填写每箱实重，平均值加 ~ 前缀</p>
   <textarea class="boxLines" rows="3" style="width:100%" placeholder="40 30 20 5 3"></textarea></details>`;
 }
 function readBoxes(el){
@@ -21610,14 +21610,14 @@ function readBoxes(el){
   for(const line of text.split(/\n/)){
     const [length,width,height,kg,count='1',fee='',extra]=line.trim().split(/[\s,，]+/);
     if(extra||!Number.isInteger(+count)||+count<1||out.length+(+count)>1000)throw Error('请核对箱规');
-    for(let i=0;i<+count;i++)out.push({length,width,height,kg,fee});
+    for(let i=0;i<+count;i++)out.push({length,width,height,kg:kg?.replace(/^~/,''),weightKind:kg?.startsWith('~')?'average':'actual',fee});
   }
   return out;
 }
 function consReport(c){
   const fee=c.id&&(db.parcelFees||[]).find(r=>r.batchId===c.id);
   const parcels=c.parcelIds.map(id=>byId(db.inboundParcels,id)).filter(Boolean);
-  let kg=0,cbm=0,pcs=0,total=0,missing=false;
+  let kg=0,cbm=0,pcs=0,total=0,missing=false,noKg=false,noCbm=false;
   const rows=[],unit=fee?.basis||'',price=fee?.price??'',cur=fee?.currency||'';
   const quote=(qty)=>Number((BigInt(Math.round(qty*1e9))*BigInt(Math.round(price*1e6))+5000000000000n)/10000000000000n);
   for(const p of parcels){
@@ -21628,28 +21628,250 @@ function consReport(c){
       const a=box.original,check=box.checks.at(-1),b=check||a;
       const charge=unit==='pcs'?1:b[unit];
       const cents=charge&&price!==''?quote(charge):0;
+      noKg ||= b.kg==null;noCbm ||= b.cbm==null;
       kg+=b.kg;cbm+=b.cbm;bill+=cents;
       rows.push([c.code,tracking,box.id,a.length,a.width,a.height,a.kg,a.cbm,check?.length,check?.width,check?.height,check?.kg,check?.cbm,charge,unit,price,cur,charge&&price!==''?cents/100:'',source?.boxFees?.[i]??'',source?.currency||'']);
     }
     if(!p.boxes?.length){missing=true;if(unit==='pcs')bill=quote(p.totalPieces);}
     total+=bill;pcs+=p.totalPieces;
-    rows.push([c.code,tracking,'合计',...Array(10).fill(''),p.totalPieces,'pcs','','','',source?.amount??'',source?.currency||'',price!==''&&(unit==='pcs'||(p.boxes?.length&&['kg','cbm'].includes(unit)))?bill/100:'']);
+    rows.push([c.code,tracking,'合计',...Array(10).fill(''),p.totalPieces,'pcs','','','',source?.amount??'',source?.currency||'',price!==''&&(unit==='pcs'||(p.boxes?.length&&['kg','cbm'].includes(unit)&&p.boxes.every(b=>(b.checks.at(-1)||b.original)[unit]!=null)))?bill/100:'']);
   }
-  const known=price!==''&&(unit==='pcs'||(!missing&&['kg','cbm'].includes(unit)));
+  const known=price!==''&&(unit==='pcs'||(!missing&&((unit==='kg'&&!noKg)||(unit==='cbm'&&!noCbm))));
   const diff=known&&fee.amount!==''?(Math.round(+fee.amount*100)-total)/100:'';
-  rows.push([c.code,c.masterTrackingNo,'合计',...Array(8).fill(''),missing?'':kg,missing?'':cbm,pcs,'pcs','',cur,'','','','',known?total/100:'',fee?.amount??'',diff,c.billingNote||c.note,c.carrier,c.mode,fee?.reference,fee?.carrierName,fee?.rate,fee?.posted?freightText(fee.paid?'paid':'due'):'']);
+  rows.push([c.code,c.masterTrackingNo,'合计',...Array(8).fill(''),missing||noKg?'':kg,missing||noCbm?'':cbm,pcs,'pcs','',cur,'','','','',known?total/100:'',fee?.amount??'',diff,c.billingNote||c.note,c.carrier,c.mode,fee?.reference,fee?.carrierName,fee?.rate,fee?.posted?freightText(fee.paid?'paid':'due'):'']);
   const head=['批次','运单号','箱号','L cm','W cm','H cm','kg','m³','复测 L','复测 W','复测 H','复测 kg','复测 m³','计费量','单位','单价','币种','小计','首程运费','币种','整票合计','整批合计','实际结算','差额','说明','承运人','运输方式',freightText('ref'),freightText('carrier'),'汇率','状态'];
-  return {head,rows,label:[c.code,c.masterTrackingNo,c.carrier,c.mode,byId(db.purchaseBatches||[],c.purchaseBatchId)?.code,pcs+' pcs',missing?'—':kg.toFixed(3)+' kg / '+cbm.toFixed(6)+' m³',known?cur+' '+(total/100).toFixed(2):'',fee?.amount||freightText('pending'),fee?.carrierName,fee?.posted?'已资本化':''].filter(Boolean).join(' · ')};
+  return {head,rows,label:[c.code,c.masterTrackingNo,c.carrier,c.mode,byId(db.purchaseBatches||[],c.purchaseBatchId)?.code,pcs+' pcs',(missing||noKg?'—':kg.toFixed(3))+' kg / '+(missing||noCbm?'—':cbm.toFixed(6))+' m³',known?cur+' '+(total/100).toFixed(2):'',fee?.amount||freightText('pending'),fee?.carrierName,fee?.posted?'已资本化':''].filter(Boolean).join(' · ')};
 }
 function batchLinks(cs){
   if(!canCost()||!can('purchase'))return '';
   return cs.map(c=>`<p style="overflow-wrap:anywhere">${esc(consReport(c).label)} <button class="btn sm" data-act="consBill" data-id="${esc(c.id)}">货代对账</button></p>`).join('');
 }
+const statementFields={
+  batch:['柜编','批次','批号','主运单号'],tracking:['快递单号','运单号','派送/快递号','快递号'],
+  box:['箱号','箱码'],pieces:['总件数','件数','包裹数'],kg:['总重量kg','总重量','重量kg','实重','kg'],
+  cbm:['体积','实测体积','体积m³'],provided:['客户提供体积','客户体积'],minimum:['最低计费体积','最低体积'],
+  charge:['计费量'],volumeCharge:['最终应收体积','应收体积','结算体积'],weightCharge:['计费重量'],average:['kg/箱'],
+  currency:['币种'],price:['单价'],amount:['总费用','运费','结算总金额','单批号运费'],collected:['实收']
+};
+async function readForwarderFile(file){
+  if(!file||file.size>4*1024*1024||!/[.](xlsx|xls|csv)$/i.test(file.name))throw Error('请核对账单文件');
+  if(/\.csv$/i.test(file.name)){
+    const rows=await readSheet(file);
+    return {names:['CSV'],read:()=>rows};
+  }
+  const X=await loadXLSX(),buf=await file.arrayBuffer();
+  const options={type:'array',cellHTML:false,bookVBA:false,bookDeps:false,cellNF:true,cellFormula:true};
+  const names=X.read(buf,{...options,bookSheets:true}).SheetNames;
+  if(!names?.length||names.length>50)throw Error('请核对账单文件');
+  return {names,read:index=>{
+    const ws=X.read(buf,{...options,sheets:index,sheetRows:1051}).Sheets[names[index]];
+    if(!ws?.['!ref'])throw Error('工作表为空');
+    const range=X.utils.decode_range(ws['!fullref']||ws['!ref']);
+    if(range.e.c>=80||range.e.r>=1050)throw Error('请核对账单文件');
+    // Extract plain cell values only. Formula results must already be cached by the sender.
+    const out=[];
+    for(let i=0;i<=range.e.r;i++){
+      const row=[];
+      for(let j=0;j<=range.e.c;j++){
+        const cell=ws[X.utils.encode_cell({r:i,c:j})];
+        if(cell?.t==='e'||cell?.f&&cell.v==null)throw Error('请将公式转换为数值');
+        row.push(cell?.v==null?'':cell.t==='n'&&/^0{2,}$/.test(cell.z||'')?cell.w:String(cell.v));
+      }
+      out.push(row);
+    }
+    return out;
+  }};
+}
+function statementExport(v){
+  const {members,batch,lines,uncovered,rule,quantity,expected,billed,difference}=v.result;
+  const fee=db.parcelFees.find(f=>f.batchId===v.batchId);
+  const dims=x=>['length','width','height','kg','cbm'].map(k=>x?.[k]??'');
+  const base=['批次','主运单号','采购单号','运单号','供应商','品名'];
+  const per=['计费量','单位','单价','币种','约定金额'];
+  const costs=t=>[t.quantity,rule.basis,rule.price,rule.currency,t.expected];
+  const detail=[[...base,'箱号','序号','原长 cm','原宽 cm','原高 cm','原重 kg','原体积 m³','平均 kg','复测长 cm','复测宽 cm','复测高 cm','复测 kg','复测 m³','实重 kg','实测体积 m³','账单行','实收件数',...per]];
+  const checks=[['箱号','时间','操作人','L cm','W cm','H cm','kg','m³']];
+  const summary=[[...base,'状态','签收时间','件数','实收件数','缺件','实重 kg','实测体积 m³',...per]];
+  const links=new Map();
+  for(const l of lines)for(const target of l.targets){
+    if(!links.has(target))links.set(target,[]);
+    links.get(target).push(v.input.numbers[l.i]);
+  }
+  const joinRows=(p,b)=>[batch.id,p.id,b.id].flatMap(t=>links.get(t)||[]).join(' / ');
+  for(const p of members){
+    const prefix=[v.code,v.master,p.po,p.tracking,p.supplier,p.goods];
+    for(const b of p.boxes){
+      detail.push([...prefix,b.id,b.seq,...dims(b.original),b.original.averageKg,...dims(b.checks.at(-1)),b.kg,b.cbm,joinRows(p,b),b.received,...costs(b)]);
+      for(const m of b.checks)checks.push([b.id,m.at,m.by,...dims(m)]);
+    }
+    summary.push([...prefix,p.status,p.signed,p.pcs,p.received,p.received==null?'待核':Math.max(0,p.pcs-p.received),p.kg,p.cbm,...costs(p)]);
+  }
+  const delta=[['原行号','关联编号','货代件数','件数','件数差额','实收件数','货代 kg','实重 kg','重量差额','货代体积','实测体积','体积差额','客户提供体积','最低计费体积','货代计费量','约定计费量','计费量差额','单位','币种','单价','货代单价','账单金额','约定金额','金额差额','应收体积','计费重量','kg/箱','实收','状态']];
+  for(const l of lines){
+    const d=l.delta,f=l.billed;
+    delta.push([v.input.numbers[l.i],l.targets.join(' / '),f.pieces,l.pcs,d.pieces,l.received,f.kg,l.kg,d.kg,f.cbm,l.cbm,d.cbm,f.provided,f.minimum,f.charge,l.quantity,d.charge,rule.basis,rule.currency,rule.price,f.price,f.amount,l.expected,d.amount,f.volumeCharge,f.weightCharge,f.average,f.collected,l.issues.join(' / ')||'符合约定']);
+  }
+  for(const id of uncovered)delta.push(['',id,...Array(26).fill(''),'缺少账单行']);
+  const sheet=[
+    ['批次','主运单号','货代','运输方式','业务编号','版本','件数','实收件数','实重 kg','实测体积 m³','计费层级','最低计费体积','单位','单价','币种','约定计费量','账单金额','约定金额','金额差额','核对确认金额','操作人','确认时间','备注','状态'],
+    [v.code,v.master,v.carrier,rule.mode,v.input.reference,v.version,batch.pcs,batch.received,batch.kg,batch.cbm,rule.level,rule.minimum,rule.basis,rule.price,rule.currency,quantity,billed,expected,difference,v.confirmed?.amount,v.confirmed?.by,v.confirmed?.at,v.confirmed?.note,v.confirmed?'已确认':'待核'],
+    ['舍入','小数位','重量容差','体积容差','金额容差','工作表','导入人','导入时间'],
+    [rule.rounding,rule.precision,rule.kgTol,rule.cbmTol,rule.amountTol,v.input.sheet,v.by,v.at],
+    ['当前批次费用','货代','币种','汇率','已登记','应付金额','实付','关联入库单','付款记录','状态'],
+    [fee?.reference,fee?.carrierName,fee?.currency,fee?.rate,fee?.amount,fee?.posted?fee.amount:'',fee?.paid?fee.amount:fee?.posted?0:'',fee?.receipts?.join(' / '),fee?.paymentId,fee?.posted?(fee.paid?'已付':'待付'):'待核']
+  ];
+  return {'批次汇总':sheet,'单票汇总':summary,'逐箱明细':detail,'复测历史':checks,'差异清单':delta,
+    '原始账单':[['原行号',...v.input.headers],...v.input.rows.map((r,i)=>[v.input.numbers[i],...r])]};
+}
+async function forwarderStatement(id){
+  const url='/api/inbound-parcels/consolidations/'+id+'/statements';
+  const history=await api('GET',url);
+  const c=byId(db.parcelConsolidations,id),fee=db.parcelFees.find(f=>f.batchId===id);
+  let book,headers=[],rows=[],numbers=[],sheet='',overrides={},excluded={};
+  const options=(items,sel)=>items.map(([key,label])=>`<option value="${esc(key)}" ${key===sel?'selected':''}>${esc(label)}</option>`).join('');
+  const select=(key,title,items,value)=>`<label class="field">${title}<select id="fs${key}">${options(items,value)}</select></label>`;
+  const field=(key,title,value='')=>`<label class="field">${title}<input maxlength="100" id="fs${key}" value="${esc(value)}"></label>`;
+  const numFields={price:'单价',minimum:'最低计费体积 m³',precision:'计费量小数位',kgTol:'重量容差 kg',cbmTol:'体积容差 m³',amountTol:'金额容差'};
+  const keys=['carrierId','mode','currency','level','basis','rounding',...Object.keys(numFields)];
+  const val=k=>$('#fs'+k).value.trim();
+  const btn=(id,label)=>`<button type="button" class="btn sm" id="fs${id}">${label}</button>`;
+  const run=fn=>async e=>{const el=e.currentTarget;el.disabled=true;try{await fn();}catch(err){toast(err.message,'error');}finally{el.disabled=false;}};
+  openModal(modalHead('货代账单核对')+`<div class="m-body">
+    <div class="ops" style="flex-wrap:wrap">${btn('Back','返回')} <b>${esc(c.code)} · ${esc(c.masterTrackingNo||'')}</b>
+    ${select('Version','历史版本',[['','—'],...history.map(x=>[x.id,'V'+x.version+' '+x.reference+' '+x.at.slice(0,10)])])}${btn('Load','查看版本')}</div>
+    <p class="note blue">仅核对，不入库、不记账、不付款。差异仅供复核。空白表示未知。</p>
+    <div class="form-grid">
+    <label class="field">Excel / CSV · 4 MB · 1000 × 80<input type="file" id="fsFile" accept=".xlsx,.xls,.csv"></label>
+    ${select('Sheet','工作表',[])}${field('Header','表头行',1)}${field('Ref','业务编号',fee?.reference)}
+    ${select('carrierId','货代',[['','—'],...db.suppliers.filter(s=>!s.off).map(s=>[s.id,s.name])],fee?.carrierId)}
+    ${field('mode','运输方式',c.mode)}${field('currency','币种',fee?.currency||'')}
+    ${select('basis','计费单位',[['cbm','m³'],['kg','kg'],['pcs','件']],fee?.basis)}
+    ${select('level','计费层级',[['box','箱'],['parcel','运单'],['batch','批次']],'parcel')}
+    ${select('rounding','舍入',[['nearest','四舍五入'],['up','向上取整']])}
+    ${Object.entries(numFields).map(([k,t])=>field(k,t,k==='price'?fee?.price:k==='precision'?6:0)).join('')}
+    </div>
+    <details id="fsColumns"><summary>列映射</summary><div class="form-grid" id="fsMap"></div></details>
+    <div id="fsRaw"></div>
+    <p class="sub-t">箱号可用独立编号，或运单号与箱序号。分组用分号分隔。人工匹配请填写下方编号。填写排除原因后该行仅保留原始记录。</p>
+    <details><summary>可匹配编号</summary><p>${esc(id)}</p>${c.parcelIds.map(pid=>{const p=byId(db.inboundParcels,pid);return p?`<p>${esc(p.trackingNo||p.waybillNo||'')} · ${esc(pid)} · ${(p.boxes||[]).map(b=>b.seq+' = '+esc(b.id)).join(' / ')}</p>`:'';}).join('')}</details>
+    ${btn('Preview','预览核对')}<div id="fsResult"></div></div>`,'lg');
+  $('#fsBack').onclick=()=>consBill(id);
+  const table=arr=>`<div class="table-wrap" style="max-height:36vh;overflow:auto"><table class="tbl compact">${arr.map(row=>'<tr>'+row.map(x=>'<td>'+esc(x??'—')+'</td>').join('')+'</tr>').join('')}</table></div>`;
+  function mappings(map){
+    const norm=x=>x.toLowerCase().replace(/[\s()（）]/g,'');
+    $('#fsMap').innerHTML=Object.entries(statementFields).map(([key,aliases])=>{
+      const hits=headers.flatMap((h,i)=>aliases.map(norm).includes(norm(h))?[String(i)]:[]);
+      return select('m'+key,aliases[0],[['','—'],...headers.map((h,i)=>[String(i),(i+1)+' · '+h])],map?String(map[key]??''):hits.length===1?hits[0]:'');
+    }).join('');
+    $('#fsRaw').innerHTML=table([headers,...rows.slice(0,3)]);
+  }
+  function chooseSheet(){
+    $('#fsResult').innerHTML='';rows=[];overrides={};excluded={};
+    const data=book.read(+val('Sheet')),i=Number(val('Header'))-1;
+    if(!Number.isInteger(i)||i<0||i>=50||!data[i]?.length||data.length>1050||data.some(r=>r.length>80))throw Error('请核对账单文件');
+    sheet=book.names[+val('Sheet')];
+    headers=Array.from({length:Math.max(...data.map(r=>r.length))},(_,j)=>String(data[i][j]??''));
+    numbers=[];data.slice(i+1).forEach((r,j)=>{if(r.some(x=>String(x).trim())){numbers.push(j+i+2);rows.push(r.map(String));}});
+    if(!rows.length||rows.length>1000){rows=[];throw Error('请核对账单文件');}
+    mappings();$('#fsColumns').open=true;
+  }
+  $('#fsFile').onchange=run(async()=>{
+    rows=[];book=null;$('#fsResult').innerHTML='';
+    book=await readForwarderFile($('#fsFile').files[0]);
+    $('#fsSheet').innerHTML=options(book.names.map((n,i)=>[String(i),n]));
+    chooseSheet();
+  });
+  $('#fsSheet').onchange=$('#fsHeader').onchange=run(()=>{if(book)chooseSheet();});
+  function source(){
+    if(!val('precision'))throw Error('请核对账单格式和计费规则');
+    const map={};
+    for(const k of Object.keys(statementFields))if(val('m'+k)!=='')map[k]=+val('m'+k);
+    const rule=Object.fromEntries(keys.map(k=>[k,val(k)]));
+    rule.precision=Number(rule.precision);rule.currency=rule.currency.toUpperCase();
+    return {headers,rows,numbers,sheet,reference:val('Ref'),rule,map,overrides,excluded};
+  }
+  function show(v){
+
+    const report=statementExport(v),a=v.result,conf=v.confirmed;
+    const latest=history[0]?.id===v.id;
+    $('#fsResult').innerHTML=`<h4>${esc(v.input.reference)} · ${esc(v.carrier)} · ${esc(v.input.sheet)} · ${esc(a.rule.currency)} · ${v.id?'V'+v.version:'预览'}</h4>
+      ${table(report['批次汇总'])}
+      <p>差额 = 货代 − 约定 · 缺少账单行 ${a.uncovered.length}</p>
+      <div class="table-wrap" style="max-height:46vh;overflow:auto"><table class="tbl compact">
+      ${report['差异清单'].map((r,i)=>`<tr><td>${!i?'人工匹配':i<=rows.length?`<input style="min-width:140px" maxlength="4000" data-fix="${i-1}" value="${esc(overrides[i-1]||'')}"><br><input placeholder="排除原因（选填）" maxlength="200" data-exclude="${i-1}" value="${esc(excluded[i-1]||'')}">`:''}</td>${r.map(t=>`<td>${esc(t??'—')}</td>`).join('')}</tr>`).join('')}</table></div>
+      <details><summary>原始账单</summary>${table(report['原始账单'])}</details>
+      <div class="ops" style="flex-wrap:wrap">${btn('Excel','导出对账 Excel')}
+      ${!v.id?btn('Save','保存货代账单'):!conf&&latest&&!a.blocked?
+        field('Amount','核对确认金额')+field('Note','核对备注')+btn('Confirm','人工核对货代账单'):
+        conf&&latest&&!fee?.posted?btn('Apply','带入批次费用'):''}</div>
+      <p id="fsDirty" class="neg" hidden>请重新预览</p>`;
+    $('#fsResult').querySelectorAll('[data-fix]').forEach(el=>el.oninput=()=>{overrides[el.dataset.fix]=el.value;});
+    $('#fsResult').querySelectorAll('[data-exclude]').forEach(el=>el.oninput=()=>{excluded[el.dataset.exclude]=el.value;});
+    $('#fsExcel').onclick=run(async()=>{
+      const X=await loadXLSX(),wb=X.utils.book_new();
+      const translate=h=>globalThis.XerpI18n?.text(h)||h;
+      for(const [title,grid] of Object.entries(report)){
+        const translated=grid.map((row,i)=>title!=='原始账单'&&(i===0||title==='批次汇总'&&i%2===0)?row.map(translate):row);
+        X.utils.book_append_sheet(wb,X.utils.aoa_to_sheet(translated),translate(title).slice(0,31));
+      }
+      saveFile(c.code+'-check.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',X.write(wb,{type:'array',bookType:'xlsx'}));
+    });
+    if($('#fsSave'))$('#fsSave').onclick=run(async()=>{
+      const saved=await api('POST',url,{action:'save',input:source(),stamp:v.stamp,version:v.version});
+      history.unshift(saved);
+      $('#fsVersion').insertAdjacentHTML('afterbegin',options([[saved.id,'V'+saved.version+' '+saved.input.reference]],saved.id));
+      show(saved);
+    });
+    if($('#fsConfirm'))$('#fsConfirm').onclick=run(async()=>{
+      if(!val('Note')||!val('Amount'))throw Error('请复核运单、金额和备注');
+      show(await api('POST',url,{action:'confirm',id:v.id,note:val('Note'),amount:val('Amount')}));
+    });
+    if($('#fsApply'))$('#fsApply').onclick=run(async()=>{
+      await reload();
+      await api('POST',url,{action:'check',id:v.id});
+      const current=db.parcelFees.find(f=>f.batchId===id);
+      if(current?.posted||current&&(current.reference!==v.input.reference||current.currency!==a.rule.currency||current.carrierId!==a.rule.carrierId||current.payee!=='carrier')||
+          !['CNY',salesCurrency()].includes(a.rule.currency))throw Error('请核对原费用、货代和币种');
+      consBill(id);
+      $('#cMode').value=a.rule.mode;$('#cCarrier').value=a.rule.carrierId;
+      $('#cPrice').value=a.rule.price;
+      const leg=$('#modal .legField');
+      leg.open=true;
+      leg.querySelector('.legWho').value='carrier';
+      leg.querySelector('.legRef').value=v.input.reference;
+      leg.querySelector('.legAmount').value=conf.amount;
+      leg.querySelector('.legCur').value=a.rule.currency;
+      toast('请核对分摊方式后保存');
+    });
+  }
+  $('#modal .m-body').oninput=e=>{
+    if(!$('#fsDirty')||['fsAmount','fsNote','fsVersion'].includes(e.target.id))return;
+    $('#fsDirty').hidden=false;
+    for(const key of ['Save','Confirm','Apply','Excel'])if($('#fs'+key))$('#fs'+key).disabled=true;
+  };
+  $('#fsPreview').onclick=run(async()=>{
+    if(!rows.length)throw Error('请核对账单文件');
+    const input=source();
+    const preview=await api('POST',url,{action:'preview',input});
+    if(JSON.stringify(source())!==JSON.stringify(input))throw Error('请重新预览');
+    show({...preview,input,batchId:id});
+  });
+  $('#fsLoad').onclick=run(async()=>{
+    const v=await api('POST',url,{action:'view',id:val('Version')});
+    const a=v.input;
+    book=null;$('#fsFile').value='';$('#fsSheet').innerHTML=options([['0',a.sheet]]);
+    headers=a.headers;rows=a.rows;numbers=a.numbers;sheet=a.sheet;overrides={...a.overrides};excluded={...a.excluded};
+    $('#fsRef').value=a.reference;
+    for(const k of keys)$('#fs'+k).value=a.rule[k];
+    mappings(a.map);show(v);
+  });
+}
+
 function consBill(id){
   const c=byId(db.parcelConsolidations,id),r=db.parcelFees.find(f=>f.batchId===id),report=consReport(c);
   openModal(modalHead('货代对账')+`<div class="m-body"><p>${esc(report.label)}</p>
   ${r?.poId?`<button class="btn" data-act="consReceive" data-id="${esc(r.poId)}">${freightText('title')}</button>`:''}
-  <button class="btn" id="consCsv">CSV</button> <button class="btn" id="consExcel">Excel</button>
+  <button class="btn primary" id="consStatement">货代账单核对</button> <button class="btn" id="consCsv">CSV</button> <button class="btn" id="consExcel">Excel</button>
   <div class="table-wrap"><table class="tbl"><tr>${report.head.map(h=>'<th>'+esc(h)+'</th>').join('')}</tr>${report.rows.map(row=>'<tr>'+row.map(v=>'<td>'+esc(v??'')+'</td>').join('')+'</tr>').join('')}</table></div>
   <div class="form-grid">
   <label class="field">说明<input id="cNote" value="${esc(c.billingNote||c.note||'')}"></label><label class="field">运输方式<input id="cMode" value="${esc(c.mode||'')}"></label>
@@ -21659,6 +21881,7 @@ function consBill(id){
   <label class="field">${freightText('carrier')}<select id="cCarrier"><option value="">—</option>${db.suppliers.map(s=>`<option value="${esc(s.id)}" ${r?.carrierId===s.id?'selected':''}>${esc(s.name)}</option>`).join('')}</select></label>
   ${legField(-1,c).replace('首程运费','货代对账')}</div>
   ${r?.posted?'':'<button class="btn primary" id="cSave">保存</button>'}</div>`,'lg');
+  $('#consStatement').onclick=()=>forwarderStatement(id).catch(e=>toast(e.message,'error'));
   $('#consCsv').onclick=()=>exportCSV(c.code,report.head,report.rows);
   $('#consExcel').onclick=async()=>{await loadXLSX();const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([report.head,...report.rows]),'Freight');saveFile(c.code+'.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',XLSX.write(wb,{bookType:'xlsx',type:'array'}));};
   if($('#cSave'))$('#cSave').onclick=async()=>{try{
@@ -35412,7 +35635,8 @@ async function pageInboundParcels() {
         ${blockedIntermediate ? `<div class="note orange mb">前置站点「${esc(steps[firstPend]?.stationName || '')}」（第 ${firstPend + 1}/${steps.length} 站）尚未签收，不能跳过中间站点直接完成最终核对。</div>` : ''}
         <div class="form-grid">
           <label class="field"><span>实核包裹件数 <i>*</i></span><input id="ipvPcs" type="number" min="1" step="1" value="${expected}"></label>
-          <label class="field"><span>核对备注</span><input id="ipvNote" placeholder="缺件请说明情况"></label>
+          ${p.boxes?.length?`<details class="span2"><summary>实收箱号（选填）</summary>${p.boxes.map(b=>`<label class="chk"><input type="checkbox" class="ipvBox" value="${esc(b.id)}">${b.seq} · ${esc(b.id)}</label>`).join('')}</details>`:''}
+          <label class="field"><span>核对备注</span><input id="ipvNote"  placeholder="缺件请说明情况"></label>
           ${atFinalStep ? `<label class="field span2"><span class="chk"><input type="checkbox" id="ipvFin" checked>同时确认最终站「${esc(steps[steps.length - 1]?.stationName || '')}」签收</span></label>
           <label class="field"><span>签收方式</span><select id="ipvMode"><option value="self">本人签收</option><option value="proxy">核实后代录</option></select></label>
           <label class="field"><span>实际签收人</span><input id="ipvRecv" value="${esc(ME.name || '')}"></label>` : ''}
@@ -35429,6 +35653,7 @@ async function pageInboundParcels() {
           const r = await api('POST', `/api/inbound-parcels/consolidations/${cid}/verify-parcel`, {
             parcelId: pid,
             verifiedPieces: Number($('#ipvPcs').value),
+            receivedBoxIds:$('.ipvBox:checked')?[...document.querySelectorAll('.ipvBox:checked')].map(el=>el.value):undefined,
             confirmFinalStep: !!(atFinalStep && $('#ipvFin')?.checked),
             entryMode: $('#ipvMode')?.value || 'self',
             receiver: $('#ipvRecv')?.value?.trim() || '',
@@ -35917,7 +36142,7 @@ function openIpEditModal(p, stations, routes, cfg) {
   openModal(`${modalHead('编辑包裹 / 修正运单')}<div class="m-body">
     <div class="note blue" style="margin-bottom:10px;font-size:12px">修正运单号、物流公司、承运商编码或运输方式时，系统会自动归档原轨迹并重置轨迹状态，避免旧轨迹误用于新运单；已确认的站内签收记录不会被改写。</div>
     <div class="form-grid">
-      ${(p.boxes||[]).map(b=>`<button type="button" class="btn" data-act="boxCheck" data-id="${p.id}|${b.id}">复测 · ${b.seq} · ${b.original.cbm} m³ / ${b.original.kg} kg</button>`).join('')}
+      ${(p.boxes||[]).map(b=>`<button type="button" class="btn" data-act="boxCheck" data-id="${p.id}|${b.id}">复测 · ${b.seq} · ${(b.checks.at(-1)||b.original).cbm??'—'} m³ / ${(b.checks.at(-1)||b.original).kg??'—'} kg</button>`).join('')}
     ${legField(-1,p)}${p.routeSteps.map((st,i)=>st.status==='confirmed'?legField(i,p):'').join('')}
       <label class="field"><span>快递运单号</span><input id="ipeTrk"  value="${esc(p.trackingNo || '')}" placeholder="留空表示无运单号"></label>
       <label class="field"><span>内部 / 运输单号</span><input id="ipeWb" value="${esc(p.waybillNo || '')}"></label>
@@ -41331,7 +41556,7 @@ const A = {
       L.rows.map(r => { const p = prodOf(r.pid); return [p.sku, p.name, p.unit, r.sq, ...(mo ? [r.sa.toFixed(2)] : []), ...(P ? [r.pq, ...(mo ? [r.pa.toFixed(2)] : [])] : []), r.iq, ...(co ? [r.ia.toFixed(2)] : []), r.oq, ...(mo ? [r.oa.toFixed(2)] : [])]; })); },
   productionNew: id => productionNew(id), productionToMes: id => mesCreateModal(id), productionView: id => productionView(id), productionIssue: id => productionExecute(id, 'issue'), productionComplete: id => productionExecute(id, 'complete'), productionCancel: id => productionCancel(id), productionDel: id => { const o = byId(db.productionOrders || [], id); confirmBox(`确定删除生产订单「${esc(o && o.no || '')}」吗？`, () => mutate('DELETE', '/api/production-orders/' + id, undefined, '生产订单已删除')); },
   bomOpen: id => { closeModal(); bomModal(id); }, bomTransform: id => { closeModal(); bomTransformModal(id); }, prodView: id => prodViewModal(id), prodMore: (id, el) => { const p = byId(db.products, id); if (p) popMenu(el, prodMoreItems(p)); }, prodStockDocs: id => { closeModal(); prodStockDocs(id); }, bomImport: () => bomImport(),
-  boxCheck:v=>{const [id,boxId]=v.split('|');formModal({title:'复测',fields:['length','width','height','kg'].map((n,i)=>({n,l:['L cm','W cm','H cm','kg'][i],req:1})),onSubmit:async a=>{await api('POST','/api/inbound-parcels/'+id+'/measure',{...a,boxId});closeModal();await pageInboundParcels();}});},
+  boxCheck:v=>{const [id,boxId]=v.split('|');formModal({title:'复测',fields:['length','width','height','kg'].map((n,i)=>({n,l:['L cm','W cm','H cm','kg'][i],req:false})),onSubmit:async a=>{await api('POST','/api/inbound-parcels/'+id+'/measure',{...a,boxId});closeModal();await pageInboundParcels();}});},
   freightFlow:id=>{const f=byId(db.finance,id);if(f)openModal(modalHead('资金流水')+`<div class="m-body">${esc([f.id,f.ref,f.date,acctName(f),f.currency,f.amount,f.exchangeRate,f.note].join(' · '))}</div>`);},
   consReceive:id=>receiptFreightModal(byId(db.purchases,id)),
   boxExport:id=>{const p=byId(db.inboundParcels,id),c=byId(db.parcelConsolidations,p.consolidationId);

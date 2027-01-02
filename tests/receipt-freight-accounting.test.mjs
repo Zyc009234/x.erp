@@ -513,3 +513,105 @@ test('ledger consolidation rechecks selection atomically and preserves receipt h
   for(const k of ['stockDocs','stockLogs','finance','partyPayments','landedCostAdjustments','parcelFees'])
     assert.deepEqual(before[k],after[k]);
 });
+
+test('forwarder statement: immutable revisions, actual versus average, grouped boxes, short delivery and backup',async t=>{
+  const {h,post,data,po,carrier,receive,date}=await setup(t,false,0);
+  await h.ok('PUT','/api/inbound-parcels/config',{enabled:true,supplierShipmentEnabled:true});
+  const station=await post('inbound-parcels/stations',{name:'END'});
+  const p=await post('inbound-parcels',{purchaseOrderId:po.id,trackingNo:'000100',stationIds:[station.id],
+    boxes:[{length:30,width:30,height:30,kg:5},{length:30,width:20,height:40,kg:6,weightKind:'average'}]});
+  const batch=await post('inbound-parcels/consolidations',{parcelIds:[p.id],masterTrackingNo:'MASTER'});
+  const base='inbound-parcels/consolidations/'+batch.id;
+  const url=base+'/statements';
+  const rule={basis:'cbm',level:'box',minimum:'0.03',price:'12.5',precision:4,rounding:'up',kgTol:0,cbmTol:0,amountTol:'0.01',currency:'CNY',mode:'sea',carrierId:carrier.id};
+  const input={rule,reference:'REF01',headers:['Waybill','Box','Charge','Mass','Qty','Volume','Billed'],
+    map:{tracking:0,box:1,amount:2,kg:3,pieces:4,cbm:5,charge:6},numbers:[3],rows:[['000100','1;2','0.76','11','2','0.051','0.06']],sheet:'Sheet7'};
+  const preview=async x=>post(url,{action:'preview',input:x});
+  const save=async x=>{const {version,stamp}=await preview(x);return post(url,{action:'save',version,stamp,input:x});};
+  const confirm=id=>({action:'confirm',id,amount:'0.75',note:'compared'});
+  const old=await save(input);
+  assert.equal(old.result.batch.kg,null);
+  assert.equal(old.result.members[0].boxes[1].averageKg,6);
+  assert.equal(old.result.expected,0.75);
+  assert.deepEqual(old.result.members[0].boxes.map(b=>b.expected),[0.38,0.37]);
+  assert.equal(old.result.lines[0].delta.amount,0.01);
+  assert.ok(!old.result.lines[0].issues.includes('金额差异'));
+  await post('inbound-parcels/'+p.id+'/measure',{boxId:p.boxes[1].id,kg:7});
+  assert.equal((await h.admin('POST','/api/'+url,confirm(old.id))).status,409);
+  await post(base+'/verify-parcel',{parcelId:p.id,verifiedPieces:1,receivedBoxIds:[p.boxes[0].id],confirmFinalStep:true});
+  const current=await save(input);
+  assert.equal(current.result.members[0].boxes[1].received,0);
+  assert.equal(current.result.members[0].boxes[0].received,1);
+  assert.equal(current.result.batch.kg,12);
+  assert.equal(current.result.lines[0].delta.kg,-1);
+  assert.equal(current.result.batch.received,1);
+  assert.ok(current.result.lines[0].issues.includes('实收件数差异'));
+  const before=await data();
+  const v=await post(url,confirm(current.id));
+  assert.equal(v.confirmed.amount,'0.75');
+  assert.equal((await h.admin('POST','/api/'+url,confirm(current.id))).status,409);
+  const after=await data();
+  for(const key of ['stockDocs','finance','partyPayments','parcelFees','inboundParcels'])assert.deepEqual(after[key],before[key]);
+  await post(base+'/freight',{mode:'sea',price:rule.price,basis:'cbm',leg:{payee:'carrier',amount:v.confirmed.amount,currency:rule.currency,reference:input.reference},carrierId:carrier.id});
+  const {doc}=await receive(4);
+  await post('receipt-freight/legs',{date,receiptIds:[doc.id],legs:(await data()).parcelFees,confirmLegs:true});
+  const [adj]=await h.ok('GET','/api/landed-cost-adjustments');
+  assert.equal(adj.inventoryDelta,0.75);
+  await post('receipt-freight/'+adj.id+'/settle',{date,account:(await data()).accounts[0].id,action:'pay'});
+  assert.equal((await data()).finance.length,1);
+  assert.equal((await data()).parcelFees[0].paid,true);
+  await post('restore',await h.ok('GET','/api/backup'));
+  assert.equal((await h.ok('GET','/api/'+url)).length,2);
+  assert.deepEqual((await post(url,{action:'view',id:old.id})).input,input);
+  assert.equal((await post(url,{action:'view',id:v.id})).confirmed.amount,'0.75');
+});
+
+test('forwarder matching requires unambiguous IDs and disjoint coverage, respects tariff scope',async()=>{
+  const {compare}=await import('../src/parcel-statement.js');
+  const c={id:'B',code:'X',masterTrackingNo:'MASTER'};
+  const ps=[1,2].map(i=>({id:'p'+i,trackingNo:'A'+i,waybillNo:'duplicate',totalPieces:1,
+    boxes:[{id:'box'+i,seq:1,original:{kg:1.25,cbm:0.01112},checks:[]}]}));
+  const rule={level:'batch',basis:'cbm',minimum:'0.04',price:10,precision:3,rounding:'up',currency:'USD',mode:'air',carrierId:'carrier',kgTol:0,cbmTol:0,amountTol:0};
+  function run(rows,opts={}){
+    return compare(c,ps,{rule,reference:'X',headers:['t','b','m'],rows,numbers:rows.map((_,i)=>i+2),map:{tracking:0,box:1,batch:2},sheet:'csv',...opts},msg=>{throw Error(msg);});
+  }
+  assert.equal(run([['','','MASTER']]).expected,0.4);
+  assert.equal(run([['A1;A2']]).blocked,false);
+  assert.equal(run([['A1'],['A2']],{rule:{...rule,level:'parcel'}}).expected,0.8);
+  assert.equal(run([['A1'],['A2']],{rule:{...rule,level:'box',minimum:0}}).quantity,0.024);
+  assert.equal(run([['A1'],['A2']],{rule:{...rule,basis:'pcs'}}).expected,20);
+  assert.equal(run([['A1'],['A2']],{rule:{...rule,basis:'kg'}}).expected,25);
+  assert.equal(run([['','box1'],['','box2']]).blocked,false);
+  for(const rows of [[['A1'],['A1']],[['A1'],['unknown']],[['duplicate']],[['A1','box2']],[['A1']],[['']],[['A1','','WRONG'],['A2']]])
+    assert.equal(run(rows).blocked,true);
+  assert.equal(run([['duplicate'],['unknown']],{overrides:{0:'p1',1:'p2'}}).blocked,false);
+  const clean=run([['A1'],['A2'],['A1']],{excluded:{2:'duplicate'}});
+  assert.equal(clean.blocked,false);
+  assert.equal(clean.lines[2].excluded,'duplicate');
+  assert.throws(()=>run(Array(1001).fill(['A1'])));
+});
+
+test('forwarder file reader selects the seventh sheet, preserves codes and cached values, rejects oversized files',async()=>{
+  const X=(await import('../src/vendor/xlsx.full.min.js')).default;
+  const html=fs.readFileSync('src/index.html','utf8');
+  const read=vm.runInNewContext(html.slice(html.indexOf('function parseCSV('),html.indexOf('function expandSheetMerges('))+
+    html.slice(html.indexOf('async function readForwarderFile('),html.indexOf('function statementExport('))+';readForwarderFile',
+    {loadXLSX:async()=>X,TextDecoder});
+  const wb=X.utils.book_new();
+  for(let i=1;i<=7;i++){
+    const sheet=X.utils.aoa_to_sheet(i===7?[['总费用','快递号'],[],[12,'00001234']]:[['箱号','kg'],['B',i]]);
+    if(i===7)sheet.A3.f='2+3';
+    X.utils.book_append_sheet(wb,sheet,'S'+i);
+  }
+  for(const bookType of ['xlsx','xls']){
+    const file=new File([X.write(wb,{bookType,type:'buffer'})],'test.'+bookType);
+    const book=await read(file);
+    assert.equal(book.names.length,7);
+    assert.equal(book.read(6)[2][1],'00001234');
+    assert.equal(book.read(6)[2][0],'12');
+  }
+  const csv=await read(new File(['运单号,金额\n001,"=1+1"'],'test.csv'));
+  assert.equal(csv.read()[1][0],'001');
+  assert.equal(csv.read()[1][1],'=1+1');
+  await assert.rejects(read({name:'big.csv',size:4*1024*1024+1}));
+});
