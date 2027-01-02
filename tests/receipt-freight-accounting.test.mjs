@@ -605,13 +605,56 @@ test('forwarder file reader selects the seventh sheet, preserves codes and cache
   }
   for(const bookType of ['xlsx','xls']){
     const file=new File([X.write(wb,{bookType,type:'buffer'})],'test.'+bookType);
-    const book=await read(file);
+    const {readExcel}=await import('../src/vendor/statement-reader.js');
+    const parse=(file,i)=>readExcel(X,file,i);
+    const book=await read(file,parse);
     assert.equal(book.names.length,7);
-    assert.equal(book.read(6)[2][1],'00001234');
-    assert.equal(book.read(6)[2][0],'12');
+    assert.equal((await book.read(6,parse))[2][1],'00001234');
+    assert.equal((await book.read(6,parse))[2][0],'12');
   }
   const csv=await read(new File(['运单号,金额\n001,"=1+1"'],'test.csv'));
   assert.equal(csv.read()[1][0],'001');
   assert.equal(csv.read()[1][1],'=1+1');
   await assert.rejects(read({name:'big.csv',size:4*1024*1024+1}));
+});
+
+test('statement reader skips 17 MiB of media and enforces Excel, sheet and cell limits',async()=>{
+  const {readExcel}=await import('../src/vendor/statement-reader.js');
+  const X=(await import('../src/vendor/xlsx.full.min.js')).default;
+  const wb=X.utils.book_new();
+  for(let i=0;i<7;i++){
+    const sheet=X.utils.aoa_to_sheet([['Tracking','kg'],['000123',i]]);
+    if(i===0)sheet['!ref']='A1:B1051';
+    if(i===1)sheet['!ref']='A1:CC2';
+    if(i===2)sheet.A2.v='a'.repeat(501);
+    X.utils.book_append_sheet(wb,sheet,'Sheet'+(i+1));
+  }
+  const zip=X.CFB.read(X.write(wb,{type:'buffer',bookType:'xlsx'}),{type:'buffer'});
+  X.CFB.utils.cfb_add(zip,'xl/media/image1.png',Buffer.alloc(17*1024*1024));
+  const file=new File([X.CFB.write(zip,{fileType:'zip',type:'buffer'})],'large.xlsx');
+  assert.ok(file.size>17*1024*1024);
+  assert.equal((await readExcel(X,file,null)).length,7);
+  assert.deepEqual((await readExcel(X,file,6))[1],['000123','6']);
+  for(const i of [0,1])await assert.rejects(readExcel(X,file,i),/rows/);
+  await assert.rejects(readExcel(X,file,2),/text/);
+  await assert.rejects(readExcel(X,{size:32*1024*1024+1}),/size/);
+  for(let i=7;i<51;i++)X.utils.book_append_sheet(wb,X.utils.aoa_to_sheet([[i]]),'Sheet'+(i+1));
+  const many=new File([X.write(wb,{type:'buffer',bookType:'xlsx',compression:true})],'many.xlsx');
+  await assert.rejects(readExcel(X,many,null),/sheets/);
+});
+
+test('statement worker terminates on cancellation and on its 30 second deadline',async()=>{
+  const html=fs.readFileSync('src/index.html','utf8');
+  let timeout,terminated=0;
+  class Reader {postMessage(){} terminate(){terminated++;}}
+  const run=vm.runInNewContext(html.slice(html.indexOf('function statementWorker('),html.indexOf('function statementExport('))+';statementWorker',
+    {Worker:Reader,setTimeout:(fn,ms)=>{assert.equal(ms,30000);timeout=fn;},clearTimeout:()=>{}});
+  const controller=new AbortController();
+  const first=run({},null,controller.signal);
+  controller.abort();
+  await assert.rejects(first,/已取消读取/);
+  const second=run({},6,new AbortController().signal);
+  timeout();
+  await assert.rejects(second,/读取超时/);
+  assert.equal(terminated,2);
 });

@@ -34094,7 +34094,7 @@ function indexHtml() {
   return '<h1>x.erp 服务端运行中</h1>';
 }
 // 前端用到的第三方库随程序一起发布（图表、Excel 导入、合同变量、PDF 预览），不依赖外网
-const VENDOR = ['chart.umd.min.js', 'xlsx.full.min.js', 'i18n.js', 'i18n-en.json', 'i18n-zh-TW.json', 'i18n-es.json', 'contract-vars.js', 'pdf.min.js', 'pdf.worker.min.js'], vendorCache = {};
+const VENDOR = ['chart.umd.min.js', 'xlsx.full.min.js', 'i18n.js', 'i18n-en.json', 'i18n-zh-TW.json', 'i18n-es.json', 'contract-vars.js', 'pdf.min.js', 'pdf.worker.min.js', 'statement-reader.js'], vendorCache = {};
 const PDF_CMAP_RE = /^pdf-cmaps\/[A-Za-z0-9._-]+\.bcmap$/;
 function vendorFile(p) {
   const name = p.startsWith('/vendor/') && p.slice(8);

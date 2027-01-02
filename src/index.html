@@ -21653,34 +21653,39 @@ const statementFields={
   charge:['计费量'],volumeCharge:['最终应收体积','应收体积','结算体积'],weightCharge:['计费重量'],average:['kg/箱'],
   currency:['币种'],price:['单价'],amount:['总费用','运费','结算总金额','单批号运费'],collected:['实收']
 };
-async function readForwarderFile(file){
-  if(!file||file.size>4*1024*1024||!/[.](xlsx|xls|csv)$/i.test(file.name))throw Error('请核对账单文件');
-  if(/\.csv$/i.test(file.name)){
+async function readForwarderFile(file,parseExcel){
+  if(!file||!/[.](xlsx|xls|csv)$/i.test(file.name))throw Error('请核对账单文件');
+  const csv=/\.csv$/i.test(file.name);
+  if(file.size>(csv?4:32)*1024*1024)throw Error('文件过大 · Excel 32 MiB / CSV 4 MiB');
+  if(csv){
     const rows=await readSheet(file);
     return {names:['CSV'],read:()=>rows};
   }
-  const X=await loadXLSX(),buf=await file.arrayBuffer();
-  const options={type:'array',cellHTML:false,bookVBA:false,bookDeps:false,cellNF:true,cellFormula:true};
-  const names=X.read(buf,{...options,bookSheets:true}).SheetNames;
-  if(!names?.length||names.length>50)throw Error('请核对账单文件');
-  return {names,read:index=>{
-    const ws=X.read(buf,{...options,sheets:index,sheetRows:1051}).Sheets[names[index]];
-    if(!ws?.['!ref'])throw Error('工作表为空');
-    const range=X.utils.decode_range(ws['!fullref']||ws['!ref']);
-    if(range.e.c>=80||range.e.r>=1050)throw Error('请核对账单文件');
-    // Extract plain cell values only. Formula results must already be cached by the sender.
-    const out=[];
-    for(let i=0;i<=range.e.r;i++){
-      const row=[];
-      for(let j=0;j<=range.e.c;j++){
-        const cell=ws[X.utils.encode_cell({r:i,c:j})];
-        if(cell?.t==='e'||cell?.f&&cell.v==null)throw Error('请将公式转换为数值');
-        row.push(cell?.v==null?'':cell.t==='n'&&/^0{2,}$/.test(cell.z||'')?cell.w:String(cell.v));
-      }
-      out.push(row);
+  const names=await parseExcel(file,null);
+  return {names,read:(index,parse)=>parse(file,index)};
+}
+function statementWorker(file,index,signal){
+  return new Promise((resolve,reject)=>{
+    const errors={expanded:'解压数据超限',sheets:'工作表超过上限 50',rows:'工作表超限 1050 × 80',
+      formula:'请将公式转换为数值',empty:'工作表为空',text:'账单文字超限',timeout:'读取超时，请拆分工作表',
+      worker:'无法启动解析组件',cancel:'已取消读取'};
+    if(signal.aborted)return reject(Error(errors.cancel));
+    let worker;
+    try{worker=new Worker('vendor/statement-reader.js');}catch{return reject(Error(errors.worker));}
+    const cancel=()=>finish('cancel');
+    const timer=setTimeout(()=>finish('timeout'),30000);
+    function finish(error,result){
+      clearTimeout(timer);
+      signal.removeEventListener('abort',cancel);
+      worker.terminate();
+      if(error)reject(Error(Object.hasOwn(errors,error)?errors[error]:'请核对账单文件'));
+      else resolve(result);
     }
-    return out;
-  }};
+    signal.addEventListener('abort',cancel);
+    worker.onerror=()=>finish('worker');
+    worker.onmessage=({data})=>finish(data.error,data.result);
+    try{worker.postMessage({file,index});}catch{finish('worker');}
+  });
 }
 function statementExport(v){
   const {members,batch,lines,uncovered,rule,quantity,expected,billed,difference}=v.result;
@@ -21741,7 +21746,8 @@ async function forwarderStatement(id){
     ${select('Version','历史版本',[['','—'],...history.map(x=>[x.id,'V'+x.version+' '+x.reference+' '+x.at.slice(0,10)])])}${btn('Load','查看版本')}</div>
     <p class="note blue">仅核对，不入库、不记账、不付款。差异仅供复核。空白表示未知。</p>
     <div class="form-grid">
-    <label class="field">Excel / CSV · 4 MB · 1000 × 80<input type="file" id="fsFile" accept=".xlsx,.xls,.csv"></label>
+    <label class="field">Excel 32 MiB / CSV 4 MiB · 1000 × 80<input type="file" id="fsFile" accept=".xlsx,.xls,.csv"></label>
+    <div class="span2"><span id="fsProgress" role="status"></span> <button type="button" class="btn sm" id="fsCancel" hidden>取消读取</button></div>
     ${select('Sheet','工作表',[])}${field('Header','表头行',1)}${field('Ref','业务编号',fee?.reference)}
     ${select('carrierId','货代',[['','—'],...db.suppliers.filter(s=>!s.off).map(s=>[s.id,s.name])],fee?.carrierId)}
     ${field('mode','运输方式',c.mode)}${field('currency','币种',fee?.currency||'')}
@@ -21765,23 +21771,72 @@ async function forwarderStatement(id){
     }).join('');
     $('#fsRaw').innerHTML=table([headers,...rows.slice(0,3)]);
   }
-  function chooseSheet(){
-    $('#fsResult').innerHTML='';rows=[];overrides={};excluded={};
-    const data=book.read(+val('Sheet')),i=Number(val('Header'))-1;
+  function chooseSheet(data){
+    rows=[];overrides={};excluded={};
+    const i=Number(val('Header'))-1;
     if(!Number.isInteger(i)||i<0||i>=50||!data[i]?.length||data.length>1050||data.some(r=>r.length>80))throw Error('请核对账单文件');
     sheet=book.names[+val('Sheet')];
     headers=Array.from({length:Math.max(...data.map(r=>r.length))},(_,j)=>String(data[i][j]??''));
     numbers=[];data.slice(i+1).forEach((r,j)=>{if(r.some(x=>String(x).trim())){numbers.push(j+i+2);rows.push(r.map(String));}});
-    if(!rows.length||rows.length>1000){rows=[];throw Error('请核对账单文件');}
+    if(!rows.length||rows.length>1000){rows=[];throw Error('请核对账单文件 · 1000 × 80');}
     mappings();$('#fsColumns').open=true;
   }
-  $('#fsFile').onchange=run(async()=>{
-    rows=[];book=null;$('#fsResult').innerHTML='';
-    book=await readForwarderFile($('#fsFile').files[0]);
-    $('#fsSheet').innerHTML=options(book.names.map((n,i)=>[String(i),n]));
-    chooseSheet();
-  });
-  $('#fsSheet').onchange=$('#fsHeader').onchange=run(()=>{if(book)chooseSheet();});
+  const progress=$('#fsProgress'),cancel=$('#fsCancel'),picker=$('#fsSheet'),fileInput=$('#fsFile');
+  let active,cache;
+  $('#modal')._onClose=()=>active?.abort();
+  const resetSheet=()=>{
+    rows=[];cache=null;
+    for(const id of ['fsMap','fsRaw','fsResult'])$('#'+id).innerHTML='';
+  };
+  async function readSelection(newFile){
+    active?.abort();
+    const request=active=new AbortController();
+    resetSheet();
+    cancel.hidden=false;
+    cancel.onclick=()=>request.abort();
+    $('#fsLoad').disabled=$('#fsPreview').disabled=true;
+    const parse=(file,index)=>statementWorker(file,index,request.signal);
+    try{
+      if(newFile){
+        book=null;picker.innerHTML='';
+        progress.textContent='正在读取工作表目录';
+        const next=await readForwarderFile(fileInput.files[0],parse);
+        if(request.signal.aborted)return;
+        book=next;
+        picker.innerHTML=(book.names.length>1?'<option value="">请选择工作表</option>':'')+options(book.names.map((n,i)=>[String(i),n]));
+      }
+      if(!book||picker.value===''){progress.textContent='请选择工作表';return;}
+      progress.textContent='正在读取所选工作表';
+      const data=await book.read(+picker.value,parse);
+      if(request.signal.aborted)return;
+      if(data.some(row=>row.some(cell=>String(cell).length>500)))throw Error('账单文字超限');
+      cache=data;
+      chooseSheet(data);
+      progress.textContent='读取完成 · '+rows.length;
+    }catch(e){
+      if(progress.isConnected&&active===request)progress.textContent=e.message;
+    }finally{
+      if(active===request&&progress.isConnected){
+        active=null;
+        cancel.hidden=true;
+        if(request.signal.aborted){
+          progress.textContent='已取消读取';
+          if(book?.names.length>1)picker.value='';
+          else fileInput.value='';
+        }
+        $('#fsLoad').disabled=$('#fsPreview').disabled=false;
+        if(newFile&&(!book||request.signal.aborted))fileInput.value='';
+      }
+    }
+  }
+  fileInput.onchange=()=>readSelection(true);
+  picker.onchange=()=>readSelection(false);
+  $('#fsHeader').onchange=()=>{
+    if(!cache)return;
+    $('#fsResult').innerHTML='';
+    try{chooseSheet(cache);progress.textContent='读取完成 · '+rows.length;}
+    catch(e){progress.textContent=e.message;}
+  };
   function source(){
     if(!val('precision'))throw Error('请核对账单格式和计费规则');
     const map={};
@@ -21852,6 +21907,7 @@ async function forwarderStatement(id){
   $('#fsPreview').onclick=run(async()=>{
     if(!rows.length)throw Error('请核对账单文件');
     const input=source();
+    if(JSON.stringify(input).length>1500000)throw Error('账单文字超限');
     const preview=await api('POST',url,{action:'preview',input});
     if(JSON.stringify(source())!==JSON.stringify(input))throw Error('请重新预览');
     show({...preview,input,batchId:id});
@@ -21859,7 +21915,7 @@ async function forwarderStatement(id){
   $('#fsLoad').onclick=run(async()=>{
     const v=await api('POST',url,{action:'view',id:val('Version')});
     const a=v.input;
-    book=null;$('#fsFile').value='';$('#fsSheet').innerHTML=options([['0',a.sheet]]);
+    book=null;cache=null;progress.textContent='';$('#fsFile').value='';$('#fsSheet').innerHTML=options([['0',a.sheet]]);
     headers=a.headers;rows=a.rows;numbers=a.numbers;sheet=a.sheet;overrides={...a.overrides};excluded={...a.excluded};
     $('#fsRef').value=a.reference;
     for(const k of keys)$('#fs'+k).value=a.rule[k];
