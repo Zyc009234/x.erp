@@ -8394,6 +8394,7 @@ function productPicker({wh, have = [], onPick, newName, newSku, orderKind}) {
     $('#pkAll').checked = list.length > 0 && list.every(p => sel.includes(p.id));
     $('#pkNote').innerHTML = `共 ${all.length} 个`+(all.length>LIMIT?` <button class="btn sm" data-pstep="-1" ${!offset?'disabled':''}>上一页</button> ${offset/LIMIT+1} / ${Math.ceil(all.length/LIMIT)} <button class="btn sm" data-pstep="1" ${offset+LIMIT>=all.length?'disabled':''}>下一页</button>`:'');
   };
+  let priorClick;
   const toggle = (id, on) => {
     const k=sel.indexOf(id);
     if(on===undefined)on=k<0;
@@ -8424,6 +8425,7 @@ function productPicker({wh, have = [], onPick, newName, newSku, orderKind}) {
     if(!e.target.matches('.pkQty'))return;
     const row=e.target.closest('tr'),id=row.dataset.pid;
     toggle(id,true);
+    priorClick=null;
     quantities.set(id,e.target.value);
     row.classList.add('on');
     row.querySelector('input[type=checkbox]').checked=true;
@@ -8434,7 +8436,7 @@ function productPicker({wh, have = [], onPick, newName, newSku, orderKind}) {
   m.addEventListener('click', e => {
     if(e.target.closest('.pkQtyField'))return;
     if (e.target.closest('[data-pclose]')) return closePicker();
-    if (e.target.id === 'pkClear') { sel.length = 0; quantities.clear(); drawRows(); drawSel(); return; }
+    if (e.target.id === 'pkClear') { sel.length = 0; priorClick=null; quantities.clear(); drawRows(); drawSel(); return; }
     if (e.target.closest('#pkNewBtn') || e.target.id === 'pkNewLink') return quickNew();
     if (e.target.closest('#pkNew')) return;
     if (e.target.dataset?.pstep){offset+=LIMIT*(+e.target.dataset.pstep);drawRows();$('.pk-list').scrollTop=0;return;}
@@ -8442,9 +8444,22 @@ function productPicker({wh, have = [], onPick, newName, newSku, orderKind}) {
     const cm = e.target.closest('[data-pk-more]'); if (cm) { const k = cm.dataset.pkMore; pkMore.set(k, (pkMore.get(k) || 120) + 150); drawCats(); return; }
     const c = e.target.closest('[data-pk-cat]') || e.target.closest('[data-cat]'); if (c) { offset=0;cat = c.dataset.pkCat ?? c.dataset.cat; drawCats(); drawRows(); return; }
     if (e.target.id === 'pkAll') { const on = e.target.checked; rows().slice(offset,offset+LIMIT).forEach(p => toggle(p.id, on)); drawRows(); drawSel(); return; }
-    const r = e.target.closest('[data-pid]'); if (r) { toggle(r.dataset.pid); drawRows(); drawSel(); }
+    const r = e.target.closest('[data-pid]'); if (r) {
+      const id=r.dataset.pid;
+      if(!withQty){toggle(id);drawRows();drawSel();return;}
+      if(priorClick?.id!==id||e.detail===1||!priorClick?.deselected)
+        priorClick={id,qty:quantities.get(id),deselected:sel.includes(id)};
+      toggle(id);
+      if(!e.detail){drawRows();drawSel();return;}
+      const on=sel.includes(id);
+      r.classList.toggle('on',on);
+      r.querySelector('input[type=checkbox]').checked=on;
+      r.querySelector('.pkQty').value=quantities.get(id)??'1';
+      $('#pkAll').checked=!$('#pkRows input[type=checkbox]:not(:checked)');
+      drawSel();
+    }
   });
-  m.addEventListener('dblclick', e => { if(e.target.closest('.pkQtyField'))return; const r = e.target.closest('[data-pid]'); if (r) { toggle(r.dataset.pid, true); done(); } });
+  m.addEventListener('dblclick', e => { if(e.target.closest('.pkQtyField'))return; const r = e.target.closest('[data-pid]'); if (r) { toggle(r.dataset.pid, true); if(withQty&&priorClick?.id===r.dataset.pid&&priorClick.qty!=null)quantities.set(r.dataset.pid,priorClick.qty); done(); } });
   $('#pkOk').onclick = done;
   let _pkComposing = false;
   $('#pkKw').addEventListener('compositionstart', () => { _pkComposing = true; });
@@ -21599,8 +21614,8 @@ function freightText(key) {
 function freightAccounts() {
   return '<option value="">—</option>'+acctOpts().map(([id,name])=>`<option value="${esc(id)}">${esc(name)}</option>`).join('');
 }
-function boxFields(){
-  return `<details class="span2"><summary>逐箱明细</summary><p>每行一组 · cm × cm × cm · kg · ${freightText('qty')} · 首程运费</p><p>未知填 - · 同规格多箱请填写每箱实重，平均值加 ~ 前缀</p>
+function boxFields(supplement=false){
+  return `<details class="span2"><summary>${supplement?'补录箱规':'逐箱明细'}</summary><p>每行一组 · cm × cm × cm · kg · ${freightText('qty')} ${supplement?'':' · 首程运费'}</p><p>未知填 - · 同规格多箱请填写每箱实重，平均值加 ~ 前缀</p>
   <textarea class="boxLines" rows="3" style="width:100%" placeholder="40 30 20 5 3"></textarea></details>`;
 }
 function readBoxes(el){
@@ -35438,6 +35453,7 @@ async function pageInboundParcels() {
           ${canW && p.status !== '已完成' && p.status !== '异常' && p.status !== '已撤回' ? `<button type="button" class="tbtn danger-text" data-ip-act="exception" data-id="${esc(p.id)}">异常</button>` : ''}
           ${canW && (p.routeSteps || []).some(st => st.status === 'confirmed') ? `<button type="button" class="tbtn" data-ip-act="undo" data-id="${esc(p.id)}">撤销上步</button>` : ''}
           ${canW && p.status !== '已撤回' ? `<button type="button" class="tbtn" data-ip-act="edit" data-id="${esc(p.id)}">编辑</button>` : ''}
+          ${canW&&!p.boxes?.length&&p.status!=='已撤回'?tbtn('补录箱规','addBoxes',p.id):''}
           ${p.boxes?.length&&can('purchase')&&canCost()?tbtn('逐箱明细 CSV','boxExport',p.id):''}
           ${ipPoHandoffHtml(p)}
           ${p.status==='已撤回' ? (!can('parcel.archive')?'<small>无归档权限</small>':p.archiveReason?`<small>${esc(p.archiveReason)}</small>`:`<button type="button" class="tbtn" data-ip-act="archive" data-id="${esc(p.id)}">${p.archivedAt?'恢复':'归档'}</button>`) : ''}
@@ -35690,7 +35706,7 @@ async function pageInboundParcels() {
         ${blockedExc ? `<div class="note orange mb">该运单当前处于「异常」状态，请先解除异常后再核对。</div>` : ''}
         ${blockedIntermediate ? `<div class="note orange mb">前置站点「${esc(steps[firstPend]?.stationName || '')}」（第 ${firstPend + 1}/${steps.length} 站）尚未签收，不能跳过中间站点直接完成最终核对。</div>` : ''}
         <div class="form-grid">
-          <label class="field"><span>实核包裹件数 <i>*</i></span><input id="ipvPcs" type="number" min="1" step="1" value="${expected}"></label>
+          <label class="field"><span>实核包裹件数 <i>*</i></span><input id="ipvPcs" type="number" min="0" step="1" value="${expected}"></label>
           ${p.boxes?.length?`<details class="span2"><summary>实收箱号（选填）</summary>${p.boxes.map(b=>`<label class="chk"><input type="checkbox" class="ipvBox" value="${esc(b.id)}">${b.seq} · ${esc(b.id)}</label>`).join('')}</details>`:''}
           <label class="field"><span>核对备注</span><input id="ipvNote"  placeholder="缺件请说明情况"></label>
           ${atFinalStep ? `<label class="field span2"><span class="chk"><input type="checkbox" id="ipvFin" checked>同时确认最终站「${esc(steps[steps.length - 1]?.stationName || '')}」签收</span></label>
@@ -35701,14 +35717,15 @@ async function pageInboundParcels() {
       </div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="ipvOk" ${blockedExc || blockedIntermediate ? 'disabled' : ''}>提交核对结果</button></div>`, 'sm');
       const chkWarn = () => {
         const v = Number($('#ipvPcs').value) || 0;
-        $('#ipvWarn').style.display = (v > 0 && v < expected) ? 'block' : 'none';
+        if($('#ipvFin')){ $('#ipvFin').disabled=!v;if(!v)$('#ipvFin').checked=false; }
+        $('#ipvWarn').style.display = (v < expected) ? 'block' : 'none';
       };
       $('#ipvPcs').oninput = chkWarn;
       $('#ipvOk').onclick = async () => {
         try {
           const r = await api('POST', `/api/inbound-parcels/consolidations/${cid}/verify-parcel`, {
             parcelId: pid,
-            verifiedPieces: Number($('#ipvPcs').value),
+            verifiedPieces: $('#ipvPcs').value,
             receivedBoxIds:$('.ipvBox:checked')?[...document.querySelectorAll('.ipvBox:checked')].map(el=>el.value):undefined,
             confirmFinalStep: !!(atFinalStep && $('#ipvFin')?.checked),
             entryMode: $('#ipvMode')?.value || 'self',
@@ -36198,6 +36215,7 @@ function openIpEditModal(p, stations, routes, cfg) {
   openModal(`${modalHead('编辑包裹 / 修正运单')}<div class="m-body">
     <div class="note blue" style="margin-bottom:10px;font-size:12px">修正运单号、物流公司、承运商编码或运输方式时，系统会自动归档原轨迹并重置轨迹状态，避免旧轨迹误用于新运单；已确认的站内签收记录不会被改写。</div>
     <div class="form-grid">
+      ${!p.boxes?.length?boxFields(true):''}
       ${(p.boxes||[]).map(b=>`<button type="button" class="btn" data-act="boxCheck" data-id="${p.id}|${b.id}">复测 · ${b.seq} · ${(b.checks.at(-1)||b.original).cbm??'—'} m³ / ${(b.checks.at(-1)||b.original).kg??'—'} kg</button>`).join('')}
     ${legField(-1,p)}${p.routeSteps.map((st,i)=>st.status==='confirmed'?legField(i,p):'').join('')}
       <label class="field"><span>快递运单号</span><input id="ipeTrk"  value="${esc(p.trackingNo || '')}" placeholder="留空表示无运单号"></label>
@@ -36216,7 +36234,7 @@ function openIpEditModal(p, stations, routes, cfg) {
   $('#ipeSaveBtn').onclick = async () => {
     try {
       await api('PUT', `/api/inbound-parcels/${p.id}`, {
-        legEdits:Array.from(document.querySelectorAll('#modal .legField'),readLeg).filter(Boolean),trackingNo: $('#ipeTrk').value.trim(),
+        boxes:readBoxes($('#modal')),legEdits:Array.from(document.querySelectorAll('#modal .legField'),readLeg).filter(Boolean),trackingNo: $('#ipeTrk').value.trim(),
         waybillNo: $('#ipeWb').value.trim(),
         transportModeId: $('#ipeMode').value,
         purchaseSourceId: $('#ipeSrc').value,
@@ -36758,7 +36776,7 @@ async function openSupplierShipmentModal(poId, editRec, routes, cfg, isReship = 
         <div id="ssmPkgs">${initPkgs.map((pk, idx) => `<div class="ssm-pkg" style="border:1px solid var(--border);border-radius:8px;padding:8px;margin-bottom:6px"><div class="form-grid">
           <label class="field"><span>运输方式</span><select class="ssmp-mode">${modes.map(m => `<option value="${esc(m.id)}" ${pk.transportModeId === m.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>
           <label class="field"><span>包裹件数</span><input type="number" min="1" step="1" class="ssmp-pcs" value="${pk.pieces || 1}"></label>
-          ${editRec?'':boxFields()}<button type="button" class="btn sm dropPackage" data-parcel="${esc(editRec?.parcelIds?.[idx]||'')}">${editRec?'作废':'移除'}</button>${legField(-1,editRec?{id:editRec.parcelIds?.[idx]}:null)}<label class="field"><span>快递运单号（非快递可空）</span><input class="ssmp-trk" value="${esc(pk.trackingNo || '')}"></label>
+          ${!editRec?boxFields():editRec.parcelIds?.[idx]&&!byId(db.inboundParcels,editRec.parcelIds[idx])?.boxes?.length?boxFields(true):''}<button type="button" class="btn sm dropPackage" data-parcel="${esc(editRec?.parcelIds?.[idx]||pk.pkgId||'')}">${editRec?'作废':'移除'}</button>${legField(-1,editRec?{id:editRec.parcelIds?.[idx]}:null)}<label class="field"><span>快递运单号（非快递可空）</span><input class="ssmp-trk" value="${esc(pk.trackingNo || '')}"></label>
           <label class="field"><span>物流公司</span><input class="ssmp-car" value="${esc(pk.carrier || '')}"></label>
           <label class="field"><span>内部/运输单号</span><input class="ssmp-wb" value="${esc(pk.waybillNo || '')}"></label>
           <label class="field"><span>车牌号（非快递）</span><input class="ssmp-plate" value="${esc(pk.plateNo || '')}"></label>
@@ -36772,9 +36790,10 @@ async function openSupplierShipmentModal(poId, editRec, routes, cfg, isReship = 
     const layout=el=>{
       const grid=el.querySelector('.form-grid'),route=el.querySelector('.ssmp-rt');
       if(route)grid.prepend(route.closest('label'));
+      if(!editRec)el.insertAdjacentHTML('beforeend','<label class="chk"><input type="checkbox" class="ssPending">无单号待核对</label>');
       el.querySelector('.dropPackage').onclick=e=>{
         if(!editRec)return el.remove();
-        if(confirm('确认作废？')){el.dataset.voidRow=e.target.dataset.parcel;el.hidden=true;}
+        if(confirm('确认作废？')){if(!e.currentTarget.dataset.parcel)return toast('请刷新后核对','error');el.dataset.voidRow=e.currentTarget.dataset.parcel;el.style.display='none';}
       };
     };
     document.querySelectorAll('.ssm-pkg').forEach(layout);
@@ -36794,12 +36813,14 @@ async function openSupplierShipmentModal(poId, editRec, routes, cfg, isReship = 
       let packages;try{packages = [...document.querySelectorAll('.ssm-pkg')].map(el => ({
         transportModeId: el.querySelector('.ssmp-mode')?.value || '',
         pieces: Number(el.querySelector('.ssmp-pcs')?.value) || 1,
-        boxes:readBoxes(el),voidRow:el.dataset.voidRow,leg:readLeg(el.querySelector('.legField')),trackingNo: el.querySelector('.ssmp-trk')?.value.trim() || '',
+        pendingTracking:!!el.querySelector('.ssPending:checked'),boxes:readBoxes(el),voidRow:el.dataset.voidRow,leg:readLeg(el.querySelector('.legField')),trackingNo: el.querySelector('.ssmp-trk')?.value.trim() || '',
         carrier: el.querySelector('.ssmp-car')?.value.trim() || '',
         waybillNo: el.querySelector('.ssmp-wb')?.value.trim() || '',
         plateNo: el.querySelector('.ssmp-plate')?.value.trim() || '',
         routeId: el.querySelector('.ssmp-rt')?.value,
-      }));}catch(e){return toast(e.message,'error');}if(!packages.length)return toast('请核对站点','error');
+      }));
+      if(!editRec)packages=packages.filter(x=>x.pendingTracking||x.trackingNo||x.waybillNo||x.plateNo||x.carrier||x.boxes.length||x.leg||x.pieces>1);
+      }catch(e){return toast(e.message,'error');}if(!packages.length)return toast('请核对运单','error');
       try {
         if (editRec) {
           await api('PUT', `/api/supplier-shipments/${editRec.id}`, { shipDate: $('#ssmDate').value, items, packages, remark: $('#ssmRem').value.trim() });
@@ -41612,6 +41633,14 @@ const A = {
       L.rows.map(r => { const p = prodOf(r.pid); return [p.sku, p.name, p.unit, r.sq, ...(mo ? [r.sa.toFixed(2)] : []), ...(P ? [r.pq, ...(mo ? [r.pa.toFixed(2)] : [])] : []), r.iq, ...(co ? [r.ia.toFixed(2)] : []), r.oq, ...(mo ? [r.oa.toFixed(2)] : [])]; })); },
   productionNew: id => productionNew(id), productionToMes: id => mesCreateModal(id), productionView: id => productionView(id), productionIssue: id => productionExecute(id, 'issue'), productionComplete: id => productionExecute(id, 'complete'), productionCancel: id => productionCancel(id), productionDel: id => { const o = byId(db.productionOrders || [], id); confirmBox(`确定删除生产订单「${esc(o && o.no || '')}」吗？`, () => mutate('DELETE', '/api/production-orders/' + id, undefined, '生产订单已删除')); },
   bomOpen: id => { closeModal(); bomModal(id); }, bomTransform: id => { closeModal(); bomTransformModal(id); }, prodView: id => prodViewModal(id), prodMore: (id, el) => { const p = byId(db.products, id); if (p) popMenu(el, prodMoreItems(p)); }, prodStockDocs: id => { closeModal(); prodStockDocs(id); }, bomImport: () => bomImport(),
+  addBoxes:id=>{
+    openModal(modalHead('补录箱规')+'<div class="m-body">'+boxFields(true)+'<button class="btn primary" id="saveBoxes">保存</button></div>');
+    $('#modal details').open=true;
+    $('#saveBoxes').onclick=async()=>{try{
+      await api('POST','/api/inbound-parcels/'+id+'/boxes',{boxes:readBoxes($('#modal'))});
+      closeModal();await reload();pageInboundParcels();
+    }catch(e){toast(e.message,'error');}};
+  },
   boxCheck:v=>{const [id,boxId]=v.split('|');formModal({title:'复测',fields:['length','width','height','kg'].map((n,i)=>({n,l:['L cm','W cm','H cm','kg'][i],req:false})),onSubmit:async a=>{await api('POST','/api/inbound-parcels/'+id+'/measure',{...a,boxId});closeModal();await pageInboundParcels();}});},
   freightFlow:id=>{const f=byId(db.finance,id);if(f)openModal(modalHead('资金流水')+`<div class="m-body">${esc([f.id,f.ref,f.date,acctName(f),f.currency,f.amount,f.exchangeRate,f.note].join(' · '))}</div>`);},
   consReceive:id=>receiptFreightModal(byId(db.purchases,id)),

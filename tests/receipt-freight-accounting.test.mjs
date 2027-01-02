@@ -658,3 +658,33 @@ test('statement worker terminates on cancellation and on its 30 second deadline'
   await assert.rejects(second,/读取超时/);
   assert.equal(terminated,2);
 });
+
+test('statement dependency included in all server distribution lists',()=>{
+ for(const file of ['Dockerfile','.dockerignore','fnos/build-fnos.ps1','windows/build-windows.ps1']){
+   const s=fs.readFileSync(file,'utf8');
+   assert.ok(s.includes(file==='.dockerignore'?'!src/parcel-statement.js':'parcel-statement.js'),file);
+ }
+});
+test('shipment without ledger retains void history and skips untouched placeholders',async t=>{
+ const {h,po,date,post}=await setup(t,false,0);
+ await h.ok('PUT','/api/inbound-parcels/config',{enabled:false,supplierShipmentEnabled:true});
+ const s=await post('supplier-shipments',{purchaseOrderId:po.id,shipDate:date,items:[{poLineIndex:0,shippedQty:2}],packages:[{trackingNo:'TR1'},{pieces:1},{pendingTracking:true,pieces:1}]});
+ assert.equal(s.packages.length,2);
+ const [a,b]=s.packages;
+ const saved=await h.ok('PUT','/api/supplier-shipments/'+s.id,{packages:[{...a,voidRow:a.pkgId},b]});
+ assert.equal(saved.packages.length,1);assert.equal(saved.voidPackages[0].trackingNo,'TR1');
+});
+test('legacy parcel supplements boxes once and zero verification never signs',async t=>{
+ const {h,post,data,po}=await setup(t,false,0);
+ await h.ok('PUT','/api/inbound-parcels/config',{enabled:true,supplierShipmentEnabled:true});
+ await post('inbound-parcels/stations',{name:'END'});
+ const p=await post('inbound-parcels',{trackingNo:'TESTLEGACY',totalPieces:2,purchaseOrderId:po.id});
+ const c=await post('inbound-parcels/consolidations',{parcelIds:[p.id]});
+ const path='inbound-parcels/'+p.id+'/boxes',boxes=[{kg:3},{kg:4}];
+ await post(path,{boxes});
+ assert.equal((await h.admin('POST','/api/'+path,{boxes})).status,409);
+ await post('inbound-parcels/consolidations/'+c.id+'/verify-parcel',{parcelId:p.id,verifiedPieces:0,note:'全部缺件',confirmFinalStep:true});
+ const d=await data(),r=d.inboundParcels[0];
+ assert.equal(r.boxes.length,2);assert.equal(r.status,'待签收');assert.equal(d.parcelConsolidations[0].verifiedMap[p.id].shortageQty,2);
+ assert.equal(d.finance.length+d.stockDocs.length,0);
+});

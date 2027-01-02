@@ -1085,6 +1085,22 @@ function createInboundParcels(deps) {
     p.boxes=boxes.map((a,i)=>({id:uid(),seq:i+1,original:measurement(a),checks:[]}));
     p.totalPieces=boxes.length;
   }
+  function supplementBoxes(ctx,p,boxes){
+    if(!Array.isArray(boxes)||boxes.length!==p.totalPieces||p.boxes?.length||deps.lockedLeg(p)||p.status==='已撤回'||boxes.some(b=>b.fee))fail('请核对箱规',409);
+    const draft={totalPieces:p.totalPieces};
+    recordBoxes(ctx,draft,boxes);
+    p.boxes=draft.boxes;
+    appendLog(p,ctx,'boxes',{note:'补录箱规'});
+  }
+  route('POST','/api/inbound-parcels/:id/boxes',ctx=>tx(()=>{
+    requireWrite(ctx);ensureEnabled();
+    const p=get('inboundParcels',ctx.params.id);
+    if(!p)fail('包裹记录不存在',404);
+    supplementBoxes(ctx,p,ctx.body.boxes);
+    put('inboundParcels',p);
+    audit(ctx,'补录箱规',p.id);
+    return {ok:true};
+  }));
   route('POST','/api/inbound-parcels/:id/measure',ctx=>tx(()=>{
     requireWrite(ctx);ensureEnabled();
     const p=get('inboundParcels',ctx.params.id);
@@ -1832,6 +1848,7 @@ function createInboundParcels(deps) {
         if (maxConfirmedPieces > 0 && nextPieces < maxConfirmedPieces) {
           fail(`已有站点实收确认 ${maxConfirmedPieces} 件，包裹总件数不能小于已确认件数`, 409);
         }
+        if(b.boxes?.length&&nextPieces!==p.totalPieces)fail('请核对箱规',409);
         p.totalPieces = nextPieces;
         changes.push(`更新包裹件数为 ${p.totalPieces}`);
       }
@@ -1872,6 +1889,7 @@ function createInboundParcels(deps) {
       changes.push('已归档并重置旧轨迹状态（不影响已确认站内签收）');
     }
     if(p.boxes?.length&&p.totalPieces!==p.boxes.length)fail("请核对箱规");
+    if(b.boxes?.length){supplementBoxes(ctx,p,b.boxes);changes.push('补录箱规');}
     for(const x of b.legEdits||[])deps.registerLeg(ctx,p,x.index,x);
     if (changes.length) {
       p.updatedAt = nowIso();
@@ -2833,17 +2851,19 @@ function createInboundParcels(deps) {
     }
 
     const pcRaw = Number(b.verifiedPieces);
-    if (!Number.isFinite(pcRaw) || pcRaw <= 0) {
-      fail('请填写实核包裹件数（须大于 0）', 400);
+    if (!Number.isInteger(pcRaw)||pcRaw<0||pcRaw>99999||!String(b.verifiedPieces??'').trim()||(!pcRaw&&!asText(b.note,200))) {
+      fail('请核对件数，全部缺件请填写备注',400);
     }
     const verifiedPieces = Math.min(99999, Math.round(pcRaw));
-    const receivedBoxIds=b.receivedBoxIds;
+    const receivedBoxIds=verifiedPieces===0&&p.boxes?.length&&!b.receivedBoxIds?[]:b.receivedBoxIds;
     if(receivedBoxIds!==undefined&&(!Array.isArray(receivedBoxIds)||receivedBoxIds.length!==verifiedPieces||
        new Set(receivedBoxIds).size!==verifiedPieces||receivedBoxIds.some(id=>!p.boxes?.some(box=>box.id===id))))fail('请核对实收箱号');
     const expectedPieces = p.totalPieces || 1;
     const steps = Array.isArray(p.routeSteps) ? p.routeSteps : [];
 
-    if (b.confirmFinalStep && p.status !== '已完成') {
+    if(!verifiedPieces){
+      if(steps.slice(0,-1).some(st=>st.status!=='confirmed'))fail('请核对站点');
+    } else if (b.confirmFinalStep && p.status !== '已完成') {
       const firstPendingIdx = steps.findIndex(st => st.status !== 'confirmed');
       if (firstPendingIdx < steps.length - 1) {
         const prev = steps[firstPendingIdx];
@@ -4153,7 +4173,7 @@ function createInboundParcels(deps) {
       });
     }
 
-    const rawPkgs = Array.isArray(b.packages) && b.packages.length ? b.packages : [{
+    let rawPkgs = Array.isArray(b.packages) && b.packages.length ? b.packages : [{
       trackingNo: b.trackingNo,
       waybillNo: b.waybillNo,
       plateNo: b.plateNo,
@@ -4165,6 +4185,9 @@ function createInboundParcels(deps) {
       pieces: b.pieces || 1,
       routeId: b.routeId,
     }];
+    if(rawPkgs.length>1)rawPkgs=rawPkgs.filter(pk=>pk.pendingTracking===true||pk.boxes?.length||pk.leg||Number(pk.pieces)>1||
+      [pk.trackingNo,pk.carrier,pk.waybillNo,pk.plateNo,pk.driverContact,pk.remark].some(x=>asText(x,120)));
+    if(!rawPkgs.length||rawPkgs.length>50)fail('请核对运单');
     const seenPkgNos = new Set();
     const packages = rawPkgs.slice(0, 50).map((pk, idx) => {
       const modeObj = resolveTransportMode(cfg, pk.transportModeId, pk.transportModeName);
@@ -4398,6 +4421,18 @@ function createInboundParcels(deps) {
         nextPkgs.push(npk);
         // Propagate tracking correction to untouched linked parcel with trace reset
         const linkedP = s.parcelIds[i] ? get('inboundParcels', s.parcelIds[i]) : null;
+        if(pk.voidRow&&(hasReceived||po.paid||po.paidKeys?.length||linkedP?.logs?.some(l=>l.action==='confirm_step')||
+          list('stockDocs').some(d=>d.supplierShipmentId===s.id)||list('landedCostAdjustments').some(a=>a.purchaseId===po.id)))fail('请核对运单',409);
+        if(pk.voidRow && !linkedP){
+          if(s.parcelIds?.length||!prevPk.pkgId||prevPk.pkgId!==pk.voidRow)fail('请核对运单',409);
+          (s.voidPackages??=[]).push({...prevPk,at:nowIso(),by:ctx.user.name});
+          changes.push('作废 '+(prevPk.trackingNo||prevPk.pkgId));
+          nextPkgs.pop();continue;
+        }
+        if(pk.boxes?.length&&!pk.voidRow){
+          if(!linkedP||pieces!==linkedP.totalPieces)fail('请核对箱规',409);
+          supplementBoxes(ctx,linkedP,pk.boxes);
+        }
         if(linkedP&&(linkedP.consolidationId||deps.lockedLeg(linkedP)||hasReceived)&&
           (npk.trackingNo!==prevPk.trackingNo||npk.pieces!==prevPk.pieces||npk.waybillNo!==prevPk.waybillNo))fail('请核对站点',409);
         if(pk.voidRow||npk.routeId!==(prevPk.routeId||'')){

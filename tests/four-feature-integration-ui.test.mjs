@@ -116,6 +116,10 @@ test('Order picker keeps quantities through category changes, deselection and cl
  assert.match(nodes['#pkRows'].innerHTML,/value="1"/);
  events.click({target:{id:'pkClear',closest:()=>null}});
  assert.equal(nodes['#pkOk'].disabled,true);
+ input('AA','7');click('[data-pid]',{pid:'AA'});click('[data-pid]',{pid:'AA'});
+ events.dblclick({target:{closest:s=>s==='[data-pid]'?{dataset:{pid:'AA'}}:null}});
+ assert.equal(JSON.stringify(picked),'[["AA","7"]]');
+ c.productPicker({orderKind:'purchase',onPick:(ids,map)=>picked=ids.map(id=>[id,map.get(id)])});
  input('AA','2.5');nodes['#pkOk'].onclick();assert.equal(JSON.stringify(picked),'[["AA","2.5"]]');
 });
 

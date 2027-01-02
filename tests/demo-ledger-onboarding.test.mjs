@@ -294,6 +294,10 @@ test('T1: Fresh portal install creates clean formal ledger + coherent reconciled
   const p6Batches = dd.batches.filter(b => b.productId === 'demo_p6');
   assert.equal(p6Batches.length, 2, 'demo_p6 must have 2 distinct-cost batches');
   assert.equal(p6Batches.reduce((a, b) => a + b.qty, 0), 13, 'demo_p6 remaining batch qty must equal stock 13');
+  const statements=await ok(p.base,login.token,'GET','/api/inbound-parcels/consolidations/demo_cons_1/statements');
+  assert.equal(statements[0].reference,'DEMO-FWD-01');
+  const quotes=await ok(p.base,login.token,'GET','/api/document-files/suppliers/demo_s1');
+  assert.equal(quotes.files.find(f=>f.quote)?.quote.title,'DEMO-Q1');
   // Supply pipeline demo (demo_po_4 -> demo_ss_1 -> demo_ip_1)
   assert.equal(demoData.settings.inboundParcelConfig?.enabled, true);
   assert.equal(demoData.settings.inboundParcelConfig?.supplierShipmentEnabled, true);

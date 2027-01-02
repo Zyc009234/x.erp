@@ -86,8 +86,8 @@ function canonicalHash(val) {
   return crypto.createHash('sha256').update(JSON.stringify(canonicalize(val))).digest('hex');
 }
 
-function buildDemoPdfBuffer() {
-  const pages = [
+function buildDemoPdfBuffer(quote=false) {
+  const pages = quote?['Fictional supplier quote - DEMO-Q1','Sample part A - 10 units at USD 2.50 each']: [
     'x.erp Demo PDF (Fictional) - Page 1 of 2',
     'x.erp Demo PDF (Fictional) - Page 2 of 2',
   ];
@@ -936,7 +936,17 @@ function buildDemoDataset({ includeReceiptFreight = false, todayStr, adminUserId
       ],
     },
   ];
-  const parcelConsolidations = [];
+  const carrier=suppliers[0];
+  const batch={id:'demo_cons_1',code:'DEMO-HB-01',masterTrackingNo:'DEMO-MASTER-01',mode:'Air',carrier:carrier.name,
+    parcelIds:['demo_ip_1'],verifiedMap:{},status:'已合并',createdAt:stamp(dAgo(1)),createdBy:adminName,logs:[],routeSteps:[]};
+  const parcelConsolidations=includeReceiptFreight?[batch]:[];
+  if(includeReceiptFreight)Object.assign(inboundParcels[0],{consolidationId:batch.id,consolidationCode:batch.code});
+  const input={reference:'DEMO-FWD-01',sheet:'Demo',headers:['Tracking','kg','Amount'],rows:[['DEMO-TRK-0001','11.2','22.40']],numbers:[2],
+    map:{tracking:0,kg:1,amount:2},rule:{carrierId:carrier.id,mode:batch.mode,currency:'CNY',level:'parcel',basis:'kg',price:'2',minimum:'0',precision:2,rounding:'nearest',kgTol:'0',cbmTol:'0',amountTol:'0'}};
+  const result=require('./parcel-statement').compare(batch,inboundParcels,input,msg=>{throw Error(msg);});
+  const snapshot={result,orders:['demo_po_4'],carrier:carrier.name,code:batch.code,master:batch.masterTrackingNo};
+  const parcelStatements=[{id:'demo_statement_1',batchId:batch.id,version:1,input,...snapshot,by:adminName,operatorId:adminUserId,at:stamp(dAgo(1)),
+    stamp:require('node:crypto').createHash('sha256').update(JSON.stringify([input,snapshot])).digest('hex')}];
 
   // Deliveries
   const deliveries = [
@@ -1258,7 +1268,10 @@ function buildDemoDataset({ includeReceiptFreight = false, todayStr, adminUserId
   const demoPdfBuf = buildDemoPdfBuffer();
   const demoPdfB64 = demoPdfBuf.toString('base64');
   const demoPdfSize = demoPdfBuf.length;
+  const sampleQuote=buildDemoPdfBuffer(true);
   const documentFiles = [
+    ...includeReceiptFreight?[{id:'demo_quote_1',col:'suppliers',recordId:carrier.id,by:adminUserId,uploaderName:adminName,at:stamp(dSo1),
+      quote:{title:'DEMO-Q1',date:dSo1,note:'Demo'},name:'DEMO-Q1.pdf',mime:'application/pdf',size:sampleQuote.length}]:[],
     {
       id: 'demo_docf_1', col: 'sales', recordId: 'demo_so_1',
       by: adminUserId, uploaderName: adminName, at: stamp(dSo1),
@@ -1598,7 +1611,7 @@ function buildDemoDataset({ includeReceiptFreight = false, todayStr, adminUserId
       parcelRoutes,
       parcelFees:[{id:'demo_ip_1:-1',parcelId:'demo_ip_1',index:-1,revision:'demo-leg',reference:'DEMO-LEG-01',amount:'12.50',currency:'CNY',payee:'supplier'}],
       inboundParcels,
-      parcelConsolidations,
+      parcelConsolidations,parcelStatements:includeReceiptFreight?parcelStatements:[],
       supplierShipments,
       deliveries,
       finance,
@@ -1644,6 +1657,7 @@ function buildDemoDataset({ includeReceiptFreight = false, todayStr, adminUserId
       todos,
       images: [
         { id: 'ct_demo_ct_1_demopdf1', mime: 'application/pdf', data: demoPdfB64 },
+        ...includeReceiptFreight?[{id:'doc_demo_quote_1',mime:'application/pdf',data:sampleQuote.toString('base64')}]:[],
         { id: 'doc_demo_docf_1', mime: 'application/pdf', data: demoPdfB64 },
       ],
     },
