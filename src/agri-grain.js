@@ -117,23 +117,54 @@ exports.create=function(d){
  route('POST','/api/contracts/from-documents',ctx=>request(ctx,'contract-documents',()=>{
   const rows=sources(ctx,ctx.body.links),f=rows[0],kind=ctx.body.kind||(f.kind==='grain'?'粮食购销合同':f.partyType==='customer'?'销售合同':'采购合同'),tpl=ctx.body.tplId?get('contractTpls',ctx.body.tplId)||fail('模板不存在'):null;if(!['通用合同','粮食购销合同',f.partyType==='customer'?'销售合同':'采购合同'].includes(kind))fail('合同类型与业务往来方向不一致');if(tpl&&!['通用合同',kind].includes(tpl.kind))fail('模板类型与合同不一致');
   // Only bind tax during rendering. Keep stored source links and snapshot hashes unchanged.
+  const stockTotals=new Map();
   const allItems=rows.flatMap(r=>{
-    const col={sales:'sales',purchase:'purchases'}[r.kind];
+    const col={sales:'sales',purchase:'purchases',stock:'stockDocs'}[r.kind];
     const lines=col ? record(ctx,col,r.id).items : null;
-    return r.items.map((item,index)=>({...item,docNo:r.no,tax:lines?.[index]?.tax}));
+    if(r.kind==='stock'){
+      let netCents=0,taxCents=0,freight=0,known=true;
+      for(const {tax:t} of lines){
+        const fee=t?.freightGrossCents||0;
+        freight+=fee;
+        if(!t || ![t.netCents,t.taxCents,t.grossCents].every(Number.isSafeInteger) ||
+           t.netCents+t.taxCents!==t.grossCents || (fee && !Number.isSafeInteger(t.freightNetCents))){
+          known=false;
+          continue;
+        }
+        const netFee=fee?t.freightNetCents:0;
+        netCents+=t.netCents+netFee;
+        taxCents+=t.taxCents+fee-netFee;
+      }
+      stockTotals.set(r.id,{freight,netCents:known?netCents:null,taxCents:known?taxCents:null});
+    }
+    return r.items.map((item,index)=>{
+      const line=lines?.[index], tax=line?.tax;
+      if(r.kind!=='stock')return {...item,docNo:r.no,tax};
+      // Stock sale/cost may already reflect discounts or inventory valuation.
+      let grossUnit=null;
+      if(!line.bundleProductId && tax?.inputPrice!=null && tax.inputPrice!=='' &&
+         ['inclusive','exclusive'].includes(tax.inputMode) && Number.isInteger(tax.rateBps)){
+        try{grossUnit=money.grossUnit(tax.inputPrice,tax.inputMode,tax.rateBps);}catch{ /* incomplete historical price */ }
+      }
+      return {...item,docNo:r.no,tax,grossUnit};
+    });
   });
   const itemsTableConfig=tpl?.layout?.itemsTable||null;
   const itemsTable=contractRich.renderContractItemsTableMarkdown(allItems,{label:f.currency,showDocNo:true,itemsTableConfig,legacyPlainDocNo:!itemsTableConfig});
   const partyRec=f.partyId?get(f.partyType==='supplier'?'suppliers':'customers',f.partyId):null;
   const firstSrcCol={sales:'sales',purchase:'purchases',grain:'grainDocs',stock:'stockDocs',quotation:'quotations'}[f.kind];
   const firstSrc=firstSrcCol?get(firstSrcCol,f.id):null;
-  const totalShip=rows.reduce((s,r)=>{const c2={sales:'sales',purchase:'purchases',quotation:'quotations'}[r.kind];const o2=c2?get(c2,r.id):null;return s+Number(o2?.shippingFee||0);},0);
+  const totalShip=rows.reduce((s,r)=>{const c2={sales:'sales',purchase:'purchases',quotation:'quotations'}[r.kind];const o2=c2?get(c2,r.id):null;return s+(r.kind==='stock'?stockTotals.get(r.id).freight/100:Number(o2?.shippingFee||0));},0);
   const totalDeposit=rows.reduce((s,r)=>{const c2={sales:'sales',purchase:'purchases'}[r.kind];const o2=c2?get(c2,r.id):null;return s+Number(o2?.deposit||0);},0);
   const totalDisc=rows.reduce((s,r)=>{const c2={sales:'sales',purchase:'purchases'}[r.kind];const o2=c2?get(c2,r.id):null;return s+Number(o2?.discount||0);},0);
-  const netKnown=rows.every(r=>{const c2={sales:'sales',purchase:'purchases'}[r.kind];const o2=c2?get(c2,r.id):null;return o2?.taxSummary?.netCents!=null;});
-  const taxKnown=rows.every(r=>{const c2={sales:'sales',purchase:'purchases'}[r.kind];const o2=c2?get(c2,r.id):null;return o2?.taxSummary?.taxCents!=null;});
-  const netSum=netKnown?rows.reduce((s,r)=>s+Number(get(r.kind==='sales'?'sales':'purchases',r.id)?.taxSummary?.netCents||0),0)/100:null;
-  const taxSum=taxKnown?rows.reduce((s,r)=>s+Number(get(r.kind==='sales'?'sales':'purchases',r.id)?.taxSummary?.taxCents||0),0)/100:null;
+  const summaries=rows.map(r=>{
+    if(r.kind==='stock')return stockTotals.get(r.id);
+    const col={sales:'sales',purchase:'purchases'}[r.kind];
+    return col?get(col,r.id)?.taxSummary:null;
+  });
+  const sumTax=key=>summaries.every(t=>Number.isSafeInteger(t?.[key]))?
+    summaries.reduce((sum,t)=>sum+t[key],0)/100:null;
+  const netSum=sumTax('netCents'),taxSum=sumTax('taxCents');
   const salesRows=rows.filter(r=>r.kind==='sales');
   const deliveryTerm=contractRich.resolveContractDeliveryTerm(salesRows);
   const sourceOrders=rows.map(r=>{const c2={sales:'sales',purchase:'purchases',quotation:'quotations'}[r.kind];return c2?get(c2,r.id):null;}).filter(Boolean);

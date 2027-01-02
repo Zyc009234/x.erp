@@ -39745,8 +39745,8 @@ function agVisualTemplate(template, opts = {}){
  };
  const curLayout=()=>{const sb=sampleSignBlock();return {headerTitle:$('#mform [name=headerTitle]')?.value||'',fontSize:+($('#mform [name=fontSize]')?.value||14),columns:+($('#mform [name=columns]')?.value||1),itemsTable:itemsTableCfg,...(sb?{signBlock:sb}:{})};};
  const sampleItems=[
-   {docNo:'SO-2026-0001',sku:'SP-001',name:'示例商品',spec:'标准型',category:'示范分类',brand:'示例品牌',color:'白色',barcode:'690000000001',qty:10,unit:'件',price:100,amount:1000,note:'示例备注'},
-   {docNo:'SO-2026-0001',sku:'',name:'无选填字段示例品',spec:'',category:'',brand:'',color:'',barcode:'',qty:2,unit:'个',price:50,amount:100,note:''},
+   {docNo:'SO-2026-0001',sku:'SP-001',name:'示例商品',spec:'标准型',category:'示范分类',brand:'示例品牌',color:'白色',barcode:'690000000001',qty:10,unit:'件',price:400,amount:4000,tax:{inputMode:'inclusive',rateBps:1300,grossCents:400000,netCents:353982,taxCents:46018},note:'示例备注'},
+   {docNo:'SO-2026-0001',sku:'',name:'无选填字段示例品',spec:'',category:'',brand:'',color:'',barcode:'',qty:2,unit:'个',price:250,amount:500,tax:{inputMode:'inclusive',rateBps:1300,grossCents:50000,netCents:44248,taxCents:5752},note:''},
  ];
  const sampleItemsHtml=()=>renderContractItemsTableHtmlClient(sampleItems,'元',{itemsTableConfig:itemsTableCfg});
  const sampleItemsMd=()=>renderContractItemsTableMarkdownClient(sampleItems,'元',{itemsTableConfig:itemsTableCfg});
@@ -39755,7 +39755,7 @@ function agVisualTemplate(template, opts = {}){
    if(globalThis.XerpContractVars&&typeof globalThis.XerpContractVars.buildContractSampleVariables==='function'){
      return globalThis.XerpContractVars.buildContractSampleVariables({kind:k,companyName:db.settings?.company||'示例本方有限公司',date:today()});
    }
-   return {company:db.settings?.company||'示例公司',party:'示例客户',partyContact:'张三',partyPhone:'13800000000',partyAddress:'示例地址',no:'HT-2026-0001',date:today(),orderNo:'SO-2026-0001',shippingFee:'0.00',deposit:'0.00',discount:'0.00',amount:'1100.00',netAmount:'973.45',taxAmount:'126.55',deliveryTerm:'收到全款后2个工作日',remark:'示例备注',items:'示例商品 | 标准型 | 10 件 | 100 元'};
+   return {company:db.settings?.company||'示例公司',party:'示例客户',partyContact:'张三',partyPhone:'13800000000',partyAddress:'示例地址',no:'HT-2026-0001',date:today(),orderNo:'SO-2026-0001',shippingFee:'0.00',deposit:'0.00',discount:'0.00',amount:'4500.00',netAmount:'3982.30',taxAmount:'517.70',deliveryTerm:'收到全款后2个工作日',remark:'示例备注',items:'示例商品 | 标准型 | 10 件 | 100 元'};
  };
  const drawColCfg=()=>{
    const sumEl=$('#agColCfgSum'),panelEl=$('#agColCfgPanel');

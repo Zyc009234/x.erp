@@ -809,7 +809,7 @@
       shippingFee: 0,
       discount: 0,
       deposit: 0,
-      itemsText: '示例商品 | 标准型 | 10 件 | 450 ' + (isRmbCurrency(currency) ? '元' : normalizeCurrencyCode(currency)),
+      itemsText: '示例商品 | 标准型 | 10 件 | 400 ' + (isRmbCurrency(currency) ? '元' : normalizeCurrencyCode(currency)) + '\n无选填字段示例品 | 2 个 | 250 ' + (isRmbCurrency(currency) ? '元' : normalizeCurrencyCode(currency)),
       itemsTable: '',
     });
   }
@@ -820,8 +820,9 @@
     if (!t || ![t.rateBps, t.netCents, t.taxCents, t.grossCents].every(Number.isSafeInteger)
         || t.netCents + t.taxCents !== t.grossCents) return TAX_UNCLEAR_TEXT;
     if (key === 'grossPrice') {
-      if (!['inclusive','exclusive'].includes(t.inputMode) || item.price == null || !Number.isFinite(+item.price)) return TAX_UNCLEAR_TEXT;
-      return (+item.price).toFixed(6).replace(/(\.\d{2}\d*?)0+$/, '$1');
+      const price = Object.hasOwn(item,'grossUnit') ? item.grossUnit : item.price;
+      if (!['inclusive','exclusive'].includes(t.inputMode) || price == null || !Number.isFinite(+price)) return TAX_UNCLEAR_TEXT;
+      return (+price).toFixed(6).replace(/(\.\d{2}\d*?)0+$/, '$1');
     }
     return (t[key] / 100).toFixed(2);
   }

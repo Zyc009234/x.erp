@@ -1272,7 +1272,7 @@ test('Saved Word row template uses the same discounted order snapshot on preview
   const load = async () => (await s.ok('GET', '/api/data', undefined, s.adminTok)).data;
   const wh = (await load()).warehouses[0].id;
   const customer = await post('/api/customers', {name:'Sample'});
-  const product = await post('/api/products', {name:'Valve', sku:'TEST-01', unit:'件', price:100, cost:20});
+  const product = await post('/api/products', {name:'Valve', sku:'TEST-01', stock:20, unit:'件', price:100, cost:20});
   const tpl = await post('/api/contract-layouts', {
     name:'Detail', kind:'销售合同', bodyFormat:'richtext',
     bodyHtml: detailTable.replace('{{item_note}}','{{item_grossPrice}} / {{item_grossCents}} / {{item_netCents}} / {{item_taxCents}}'),
@@ -1298,4 +1298,33 @@ test('Saved Word row template uses the same discounted order snapshot on preview
   const current = (await load()).sales.find(o=>o.id===order.id);
   assert.equal(current.currency,'USD');
   assert.deepEqual(current.items[0].tax,order.items[0].tax);
+  await post(base+'/ship',{});
+  const stock=(await load()).stockDocs.find(d=>d.srcOrderId===order.id);
+  const shipped=await post('/api/contracts/from-documents',{kind:'销售合同',tplId:tpl.id,links:[{kind:'stock',id:stock.id}],idempotencyKey:'detail-stock-doc'});
+  assert.match(shipped.contentHtml,/113\.00 \/ 210\.00 \/ 185\.84 \/ 24\.16/);
+  const supplier=await post('/api/suppliers',{name:'Vendor'});
+  const inboundTpl=await post('/api/contract-layouts',{
+    name:'Inbound',kind:'采购合同',bodyFormat:'richtext',
+    bodyHtml:tpl.bodyHtml+'<p>{{netAmount}} / {{taxAmount}}</p>',idempotencyKey:'detail-inbound'
+  });
+  const purchase=await post('/api/orders/purchase',{
+    partyId:supplier.id,wh,date:todayStr(),items:[{productId:product.id,qty:2,unit:'件',price:100,taxMode:'exclusive',taxRate:13}]
+  });
+  await post('/api/orders/purchase/'+purchase.id+'/receive',{date:todayStr(),items:[{lineId:purchase.items[0].lineId,productId:product.id,qty:2}]});
+  const receipt=(await load()).stockDocs.find(d=>d.srcOrderId===purchase.id);
+  const inbound=await post('/api/contracts/from-documents',{kind:'采购合同',tplId:inboundTpl.id,links:[{kind:'stock',id:receipt.id}],idempotencyKey:'inbound-doc'});
+  assert.match(inbound.contentHtml,/113\.00 \/ 226\.00 \/ 200\.00 \/ 26\.00/);
+  assert.match(inbound.contentHtml,/<p>200\.00 \/ 26\.00<\/p>/);
+});
+
+test('Template sample line tax reconciles with header, unknown price stays unknown',()=>{
+  const rows=vm.runInNewContext(HTML.split('const sampleItems=[').at(-1).split('];')[0].replace(/^/,'[')+']');
+  const cv=require('../src/vendor/contract-vars.js');
+  const vars=cv.buildContractSampleVariables();
+  for(const [key,header] of [['grossCents','amount'],['netCents','netAmount'],['taxCents','taxAmount']]){
+    const sum=rows.reduce((n,i)=>n+Number(cv.itemTaxValue(i,key)),0);
+    assert.equal(sum.toFixed(2),vars[header].replaceAll(',',''));
+  }
+  assert.equal(cv.itemTaxValue({...rows[0],grossUnit:null},'grossPrice'),cv.TAX_UNCLEAR_TEXT);
+  assert.equal(cv.itemTaxValue({tax:null},'taxCents'),cv.TAX_UNCLEAR_TEXT);
 });
