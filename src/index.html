@@ -21702,7 +21702,17 @@ function statementWorker(file,index,signal){
     try{worker.postMessage({file,index});}catch{finish('worker');}
   });
 }
+// These labels have freight-specific meanings. Never translate values from the source file.
+const statementLabels={
+    en:{品名:'Goods',操作人:'Operator',关联入库单:'Linked stock receipts',已确认:'Confirmed',待付:'Awaiting payment',异常:'Exception',账单金额:'Billed amount',计费重量:'Billable weight',件数:'Packages',供应商:'Supplier'},
+    es:{品名:'Mercancía',操作人:'Operador',关联入库单:'Entradas vinculadas',已确认:'Confirmado',待付:'Pendiente de pago',已付:'Pagado',账单金额:'Importe facturado',计费重量:'Peso facturable',件数:'Bultos',供应商:'Proveedor',时间:'Fecha y hora',实收:'Cobrado',版本:'Versión',导入人:'Importado por',已登记:'Registrado',应付金额:'Importe por pagar',实付:'Importe pagado',付款记录:'Registro de pagos','实重 kg':'Peso real kg','kg/箱':'kg/caja','复测 kg':'Peso revisado kg','复测 m³':'Volumen revisado m³'}
+  };
+function statementLabel(key){
+  const engine=globalThis.XerpI18n, lang=engine?.getLanguage();
+  return statementLabels[lang]?.[key]??engine?.text(key,{protect:false})??key;
+}
 function statementExport(v){
+  const t=statementLabel;
   const {members,batch,lines,uncovered,rule,quantity,expected,billed,difference}=v.result;
   const fee=db.parcelFees.find(f=>f.batchId===v.batchId);
   const dims=x=>['length','width','height','kg','cbm'].map(k=>x?.[k]??'');
@@ -21724,24 +21734,26 @@ function statementExport(v){
       detail.push([...prefix,b.id,b.seq,...dims(b.original),b.original.averageKg,...dims(b.checks.at(-1)),b.kg,b.cbm,joinRows(p,b),b.received,...costs(b)]);
       for(const m of b.checks)checks.push([b.id,m.at,m.by,...dims(m)]);
     }
-    summary.push([...prefix,p.status,p.signed,p.pcs,p.received,p.received==null?'待核':Math.max(0,p.pcs-p.received),p.kg,p.cbm,...costs(p)]);
+    summary.push([...prefix,t(p.status),p.signed,p.pcs,p.received,p.received==null?t('待核'):Math.max(0,p.pcs-p.received),p.kg,p.cbm,...costs(p)]);
   }
   const delta=[['原行号','关联编号','货代件数','件数','件数差额','实收件数','货代 kg','实重 kg','重量差额','货代体积','实测体积','体积差额','客户提供体积','最低计费体积','货代计费量','约定计费量','计费量差额','单位','币种','单价','货代单价','账单金额','约定金额','金额差额','应收体积','计费重量','kg/箱','实收','状态']];
   for(const l of lines){
     const d=l.delta,f=l.billed;
-    delta.push([v.input.numbers[l.i],l.targets.join(' / '),f.pieces,l.pcs,d.pieces,l.received,f.kg,l.kg,d.kg,f.cbm,l.cbm,d.cbm,f.provided,f.minimum,f.charge,l.quantity,d.charge,rule.basis,rule.currency,rule.price,f.price,f.amount,l.expected,d.amount,f.volumeCharge,f.weightCharge,f.average,f.collected,l.issues.join(' / ')||'符合约定']);
+    delta.push([v.input.numbers[l.i],l.targets.join(' / '),f.pieces,l.pcs,d.pieces,l.received,f.kg,l.kg,d.kg,f.cbm,l.cbm,d.cbm,f.provided,f.minimum,f.charge,l.quantity,d.charge,rule.basis,rule.currency,rule.price,f.price,f.amount,l.expected,d.amount,f.volumeCharge,f.weightCharge,f.average,f.collected,l.excluded?t('排除原因')+' '+l.excluded:l.issues.map(t).join(' / ')||t('符合约定')]);
   }
-  for(const id of uncovered)delta.push(['',id,...Array(26).fill(''),'缺少账单行']);
+  for(const id of uncovered)delta.push(['',id,...Array(26).fill(''),t('缺少账单行')]);
   const sheet=[
     ['批次','主运单号','货代','运输方式','业务编号','版本','件数','实收件数','实重 kg','实测体积 m³','计费层级','最低计费体积','单位','单价','币种','约定计费量','账单金额','约定金额','金额差额','核对确认金额','操作人','确认时间','备注','状态'],
-    [v.code,v.master,v.carrier,rule.mode,v.input.reference,v.version,batch.pcs,batch.received,batch.kg,batch.cbm,rule.level,rule.minimum,rule.basis,rule.price,rule.currency,quantity,billed,expected,difference,v.confirmed?.amount,v.confirmed?.by,v.confirmed?.at,v.confirmed?.note,v.confirmed?'已确认':'待核'],
+    [v.code,v.master,v.carrier,rule.mode,v.input.reference,v.version,batch.pcs,batch.received,batch.kg,batch.cbm,rule.level,rule.minimum,rule.basis,rule.price,rule.currency,quantity,billed,expected,difference,v.confirmed?.amount,v.confirmed?.by,v.confirmed?.at,v.confirmed?.note,t(v.confirmed?'已确认':'待核')],
     ['舍入','小数位','重量容差','体积容差','金额容差','工作表','导入人','导入时间'],
     [rule.rounding,rule.precision,rule.kgTol,rule.cbmTol,rule.amountTol,v.input.sheet,v.by,v.at],
     ['当前批次费用','货代','币种','汇率','已登记','应付金额','实付','关联入库单','付款记录','状态'],
-    [fee?.reference,fee?.carrierName,fee?.currency,fee?.rate,fee?.amount,fee?.posted?fee.amount:'',fee?.paid?fee.amount:fee?.posted?0:'',fee?.receipts?.join(' / '),fee?.paymentId,fee?.posted?(fee.paid?'已付':'待付'):'待核']
+    [fee?.reference,fee?.carrierName,fee?.currency,fee?.rate,fee?.amount,fee?.posted?fee.amount:'',fee?.paid?fee.amount:fee?.posted?0:'',fee?.receipts?.join(' / '),fee?.paymentId,t(fee?.posted?(fee.paid?'已付':'待付'):'待核')]
   ];
+  for(const grid of [summary,detail,checks,delta])grid[0]=grid[0].map(t);
+  for(let i=0;i<sheet.length;i+=2)sheet[i]=sheet[i].map(t);
   return {'批次汇总':sheet,'单票汇总':summary,'逐箱明细':detail,'复测历史':checks,'差异清单':delta,
-    '原始账单':[['原行号',...v.input.headers],...v.input.rows.map((r,i)=>[v.input.numbers[i],...r])]};
+    '原始账单':[[t('原行号'),...v.input.headers],...v.input.rows.map((r,i)=>[v.input.numbers[i],...r])]};
 }
 async function forwarderStatement(id){
   const url='/api/inbound-parcels/consolidations/'+id+'/statements';
@@ -21749,7 +21761,7 @@ async function forwarderStatement(id){
   const c=byId(db.parcelConsolidations,id),fee=db.parcelFees.find(f=>f.batchId===id);
   let book,headers=[],rows=[],numbers=[],sheet='',overrides={},excluded={};
   const options=(items,sel)=>items.map(([key,label])=>`<option value="${esc(key)}" ${key===sel?'selected':''}>${esc(label)}</option>`).join('');
-  const select=(key,title,items,value)=>`<label class="field">${title}<select id="fs${key}">${options(items,value)}</select></label>`;
+  const select=(key,title,items,value)=>`<label class="field">${title}<select id="fs${key}" ${['Version','Sheet','carrierId'].includes(key)||key.startsWith('m')?'data-i18n-user':''}>${options(items,value)}</select></label>`;
   const field=(key,title,value='')=>`<label class="field">${title}<input maxlength="100" id="fs${key}" value="${esc(value)}"></label>`;
   const numFields={price:'单价',minimum:'最低计费体积 m³',precision:'计费量小数位',kgTol:'重量容差 kg',cbmTol:'体积容差 m³',amountTol:'金额容差'};
   const keys=['carrierId','mode','currency','level','basis','rounding',...Object.keys(numFields)];
@@ -21757,7 +21769,7 @@ async function forwarderStatement(id){
   const btn=(id,label)=>`<button type="button" class="btn sm" id="fs${id}">${label}</button>`;
   const run=fn=>async e=>{const el=e.currentTarget;el.disabled=true;try{await fn();}catch(err){toast(err.message,'error');}finally{el.disabled=false;}};
   openModal(modalHead('货代账单核对')+`<div class="m-body">
-    <div class="ops" style="flex-wrap:wrap">${btn('Back','返回')} <b>${esc(c.code)} · ${esc(c.masterTrackingNo||'')}</b>
+    <div class="ops" style="flex-wrap:wrap">${btn('Back','返回')} <b data-i18n-user>${esc(c.code)} · ${esc(c.masterTrackingNo||'')}</b>
     ${select('Version','历史版本',[['','—'],...history.map(x=>[x.id,'V'+x.version+' '+x.reference+' '+x.at.slice(0,10)])])}${btn('Load','查看版本')}</div>
     <p class="note blue">仅核对，不入库、不记账、不付款。差异仅供复核。空白表示未知。</p>
     <div class="form-grid">
@@ -21777,7 +21789,7 @@ async function forwarderStatement(id){
     <details><summary>可匹配编号</summary><p>${esc(id)}</p>${c.parcelIds.map(pid=>{const p=byId(db.inboundParcels,pid);return p?`<p>${esc(p.trackingNo||p.waybillNo||'')} · ${esc(pid)} · ${(p.boxes||[]).map(b=>b.seq+' = '+esc(b.id)).join(' / ')}</p>`:'';}).join('')}</details>
     ${btn('Preview','预览核对')}<div id="fsResult"></div></div>`,'lg');
   $('#fsBack').onclick=()=>consBill(id);
-  const table=arr=>`<div class="table-wrap" style="max-height:36vh;overflow:auto"><table class="tbl compact">${arr.map(row=>'<tr>'+row.map(x=>'<td>'+esc(x??'—')+'</td>').join('')+'</tr>').join('')}</table></div>`;
+  const table=arr=>`<div data-i18n-user class="table-wrap" style="max-height:36vh;overflow:auto"><table class="tbl compact">${arr.map(row=>'<tr>'+row.map(x=>'<td>'+esc(x??'—')+'</td>').join('')+'</tr>').join('')}</table></div>`;
   function mappings(map){
     const norm=x=>x.toLowerCase().replace(/[\s()（）]/g,'');
     $('#fsMap').innerHTML=Object.entries(statementFields).map(([key,aliases])=>{
@@ -21864,11 +21876,11 @@ async function forwarderStatement(id){
 
     const report=statementExport(v),a=v.result,conf=v.confirmed;
     const latest=history[0]?.id===v.id;
-    $('#fsResult').innerHTML=`<h4>${esc(v.input.reference)} · ${esc(v.carrier)} · ${esc(v.input.sheet)} · ${esc(a.rule.currency)} · ${v.id?'V'+v.version:'预览'}</h4>
+    $('#fsResult').innerHTML=`<h4><span data-i18n-user>${esc(v.input.reference)} · ${esc(v.carrier)} · ${esc(v.input.sheet)} · ${esc(a.rule.currency)}</span> · ${v.id?'V'+v.version:'预览'}</h4>
       ${table(report['批次汇总'])}
       <p>差额 = 货代 − 约定 · 缺少账单行 ${a.uncovered.length}</p>
       <div class="table-wrap" style="max-height:46vh;overflow:auto"><table class="tbl compact">
-      ${report['差异清单'].map((r,i)=>`<tr><td>${!i?'人工匹配':i<=rows.length?`<input style="min-width:140px" maxlength="4000" data-fix="${i-1}" value="${esc(overrides[i-1]||'')}"><br><input placeholder="排除原因（选填）" maxlength="200" data-exclude="${i-1}" value="${esc(excluded[i-1]||'')}">`:''}</td>${r.map(t=>`<td>${esc(t??'—')}</td>`).join('')}</tr>`).join('')}</table></div>
+      ${report['差异清单'].map((r,i)=>`<tr><td>${!i?'人工匹配':i<=rows.length?`<input style="min-width:140px" maxlength="4000" data-fix="${i-1}" value="${esc(overrides[i-1]||'')}"><br><input placeholder="排除原因（选填）" maxlength="200" data-exclude="${i-1}" value="${esc(excluded[i-1]||'')}">`:''}</td>${r.map(t=>`<td data-i18n-user>${esc(t??'—')}</td>`).join('')}</tr>`).join('')}</table></div>
       <details><summary>原始账单</summary>${table(report['原始账单'])}</details>
       <div class="ops" style="flex-wrap:wrap">${btn('Excel','导出对账 Excel')}
       ${!v.id?btn('Save','保存货代账单'):!conf&&latest&&!a.blocked?
@@ -21879,10 +21891,8 @@ async function forwarderStatement(id){
     $('#fsResult').querySelectorAll('[data-exclude]').forEach(el=>el.oninput=()=>{excluded[el.dataset.exclude]=el.value;});
     $('#fsExcel').onclick=run(async()=>{
       const X=await loadXLSX(),wb=X.utils.book_new();
-      const translate=h=>globalThis.XerpI18n?.text(h)||h;
-      for(const [title,grid] of Object.entries(report)){
-        const translated=grid.map((row,i)=>title!=='原始账单'&&(i===0||title==='批次汇总'&&i%2===0)?row.map(translate):row);
-        X.utils.book_append_sheet(wb,X.utils.aoa_to_sheet(translated),translate(title).slice(0,31));
+      for(const [title,grid] of Object.entries(statementExport(v))){
+        X.utils.book_append_sheet(wb,X.utils.aoa_to_sheet(grid),statementLabel(title).slice(0,31));
       }
       saveFile(c.code+'-check.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',X.write(wb,{type:'array',bookType:'xlsx'}));
     });
