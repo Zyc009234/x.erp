@@ -5,7 +5,7 @@ exports.createAccounting = function(d) {
   const m = require('./tax-money'),fx=require('./currency');
   const settings=()=>d.getMeta('settings',{});
   const converted=(cents,from,to)=>fx.convertCents(cents,from,to,settings());
-  const kinds=['stockDocs','stockLogs','productionOrders','finance','expenses','partyPayments','acctTransfers'];
+  const kinds=['landedCostAdjustments','stockDocs','stockLogs','productionOrders','finance','expenses','partyPayments','acctTransfers'];
   const defaults={cash:['1001','库存现金'],bank:['1002','银行存款'],receivable:['1122','应收账款'],prepay:['1123','预付账款'],advance:['1221','备用金'],inventory:['1405','库存商品'],accumDep:['1602','累计折旧'],payable:['2202','应付账款'],preReceipt:['2203','预收账款'],otherPayable:['2241','其他应付款'],inputTax:['222101','进项税额'],outputTax:['222102','销项税额'],equity:['4001','期初权益'],wip:['5001','生产成本'],revenue:['6001','销售收入'],cogs:['6401','销售成本'],expense:['6602','管理费用']};
   // Existing books acquire only the new mapping; their configured subjects and historical vouchers stay intact.
   defaults.inventoryVariance=['1901','待处理财产损溢'];
@@ -300,6 +300,20 @@ exports.createAccounting = function(d) {
   }
   function capture(col,o,latest){
     if(!kinds.includes(col)||d.restoring()||!list('glBooks').length)return;
+    // Carrier accruals and settlements are immutable facts. Changing the status
+    // of a bill must never revise its original accrual, even after closing.
+    if(col==='landedCostAdjustments' || (col==='finance' && o.freightSettlement)){
+      const fee=col==='finance'?o.freightSettlement:o.receiptFreight;
+      if(!fee?.carrierId)return;
+      const cash=col==='finance', base=cash?o.baseCents:Math.abs(m.cents(o.delta));
+      if(!base)return;
+      emitGlEvent(col+':'+o.id,{col,id:o.id,no:cash?o.ref:o.no,date:o.date,active:true,
+        carrierId:fee.carrierId,groupId:fee.groupId,base,php:fee.phpCents,
+        ...(fee.payee==='supplier'?{supplierFreight:true}:{}),
+        reverse:cash?o.type==='income':!!o.isReversal,
+        ...(cash?{account:o.account}:{wh:o.wh,inventory:Math.abs(m.cents(o.inventoryDelta))})},latest);
+      return;
+    }
     if(col==='partyPayments'){
       const evs=partyPaymentEventList(o);
       for(const ev of evs){
@@ -365,6 +379,23 @@ exports.createAccounting = function(d) {
     const out=[],aux={...s.sourceParty,...(s.projectId?{projectId:s.projectId}:{}),...(s.wh?{warehouseId:s.wh}:{}),...(s.order?.customerId?{customerId:s.order.customerId}:{}),...(s.partyType==='customer'?{customerId:s.partyId}:s.partyType==='supplier'?{supplierId:s.partyId}:{})};
     const row=(role,debit,credit,a=aux,code,currency='CNY')=>{debit=converted(debit,currency,book.currency);credit=converted(credit,currency,book.currency);if(!debit&&!credit)return;out.push({subjectCode:code||book.rules[role]||fail('未配置核算科目：'+role),debitCents:debit,creditCents:credit,aux:a,summary:s.no||s.category||s.col});};
     const bank=(id)=>book.accountMap[id]||book.rules[get('accounts',id)?.kind==='现金'?'cash':'bank'];
+    if(s.carrierId && (s.col==='landedCostAdjustments'||s.col==='finance')){
+      const amount=book.currency==='PHP'?s.php:s.base;
+      if(!Number.isSafeInteger(amount))fail('缺少物流费用发生日 PHP 汇率，请人工复核');
+      const emit=(role,dr,cr,dimensions,code)=>row(role,s.reverse?cr:dr,s.reverse?dr:cr,dimensions,code,book.currency);
+      const party={supplierId:s.carrierId};
+      const liability=s.supplierFreight?'payable':'otherPayable';
+      if(s.col==='finance'){
+        emit(liability,amount,0,party);
+        emit('bank',0,amount,{accountId:s.account},bank(s.account));
+      }else{
+        const [inventory,cogs]=m.split(amount,[s.inventory,s.base-s.inventory]);
+        emit('inventory',inventory,0,aux);
+        emit('cogs',cogs,0,aux);
+        emit(liability,0,amount,party);
+      }
+      return out;
+    }
     if(s.col==='productionOrders'){
       const capitalized=s.expenseAllocatedCents||0;if(capitalized>s.extraCents)fail('生产费用资本化金额超过额外成本');
       row('wip',s.extraCents,0);row('expense',0,capitalized);row('otherPayable',0,s.extraCents-capitalized);

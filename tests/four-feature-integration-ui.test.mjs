@@ -25,7 +25,8 @@ async function language(c,value='en'){c.XerpI18n=createI18n({catalog});await c.X
 function action(c,name){const line=html.split('\n').find(s=>s.startsWith('  '+name+': '));assert.ok(line,name);return run(c,'('+line.trim().slice(name.length+2).replace(/,$/,'')+')');}
 
 test('merged settings render both language and FX controls; saving language retains FX and saving FX sends only its explicit payload',async()=>{
- const {c,nodes,storage}=context();await language(c);
+ const {c,nodes,storage}=context({current:()=>'settings',ui:{setTab:'general'},captureDirtySettingsSnapshot:()=>null,loadNetworkIpv6Setting(){}});await language(c);
+ run(c,slice('function supplyPipelineCfg()', 'function supplyTagBadge('));
  run(c,slice('function pageSettings()','/* ---------- 打印模板设置 ---------- */'));c.pageSettings();
  const markup=nodes['#setBody'].innerHTML;for(const id of ['sLanguage','fxPurchase','fxSales','fxRate','fxSave'])assert.ok(markup.includes('id="'+id+'"'),id);
  assert.equal((markup.match(/id="fxPurchase"[\s\S]*?<\/select>/)[0].match(/<option /g)||[]).length,10);
@@ -97,4 +98,41 @@ test('merged real HTTP flow: new platforms import PHP sales for level-three prod
   await h.ok('POST',`/api/orders/sales/${sale.id}/ship`,{wh:'w1'});
  }
  await h.ok('PUT','/api/categories',{rename:{from:'电子产品/手机',to:'电子产品/移动设备'}});const d=await h.ok('GET','/api/data');assert.equal(d.data.products[0].category,'电子产品/移动设备/智能手机');assert.equal(d.data.products[0].stock,24);assert.equal(d.data.products[0].cost,40);assert.equal(d.data.sales.length,3);assert.equal(d.data.finance.length,0);assert.equal((await h.admin('PUT',`/api/products/${p.id}`,{category:'a/b/c/d'})).status,400);
+});
+
+test('Order picker keeps quantities through category changes, deselection and clear',()=>{
+ const events={},mask={style:{},addEventListener:(key,fn)=>events[key]=fn};
+ const {c,nodes}=context({document:{createElement:()=>mask,body:{appendChild(){}}},closePicker(){},pimg:()=>'',multiWh:()=>false,
+   rateOf:()=>1,defaultUnitFor:p=>p.unit,byId:(rows,id)=>rows.find(r=>r.id===id)});
+ c.db.products=['AA','BB'].map(id=>({id,name:id,category:id,unit:'kg',dec:true,stock:1}));
+ run(c,slice('function validPickerQty(','// 新商品编码建议'));
+ let picked;
+ c.productPicker({orderKind:'purchase',onPick:(ids,map)=>picked=ids.map(id=>[id,map.get(id)])});
+ const input=(pid,value)=>events.input({target:{value,matches:()=>true,closest:()=>({dataset:{pid},classList:{add(){}},querySelector:()=>({})})}});
+ const click=(key,data)=>events.click({target:{dataset:{},closest:s=>s===key?{dataset:data}:null}});
+ input('AA','1.25');click('[data-cat]',{cat:'BB'});input('BB','3');click('[data-cat]',{cat:'AA'});
+ assert.match(nodes['#pkRows'].innerHTML,/value="1.25"/);
+ click('[data-pid]',{pid:'AA'});click('[data-pid]',{pid:'AA'});
+ assert.match(nodes['#pkRows'].innerHTML,/value="1"/);
+ events.click({target:{id:'pkClear',closest:()=>null}});
+ assert.equal(nodes['#pkOk'].disabled,true);
+ input('AA','7');click('[data-pid]',{pid:'AA'});click('[data-pid]',{pid:'AA'});
+ events.dblclick({target:{closest:s=>s==='[data-pid]'?{dataset:{pid:'AA'}}:null}});
+ assert.equal(JSON.stringify(picked),'[["AA","7"]]');
+ c.productPicker({orderKind:'purchase',onPick:(ids,map)=>picked=ids.map(id=>[id,map.get(id)])});
+ input('AA','2.5');nodes['#pkOk'].onclick();assert.equal(JSON.stringify(picked),'[["AA","2.5"]]');
+});
+
+test('Tracking settings switch panels without clearing provider fields',()=>{
+ const {c,nodes}=context();
+ c.$('#kd100Customer').value='synthetic';
+ run(c,slice("    if($('#ipTqProvider')){","    if ($('#kd100SaveBtn'))"));
+ for(const value of ['manual','kuaidi100','kdn','manual']){
+   nodes['#ipTqProvider'].value=value;nodes['#ipTqProvider'].onchange();
+   assert.equal(nodes['#ipManualInfo'].hidden,value!=='manual');
+   assert.equal(nodes['#ipKd100Panel'].hidden,value!=='kuaidi100');
+   assert.equal(nodes['#ipKdnInfo'].hidden,value!=='kdn');
+   assert.equal(nodes['#ipQueryPolicy'].hidden,value==='manual');
+   assert.equal(nodes['#kd100Customer'].value,'synthetic');
+ }
 });

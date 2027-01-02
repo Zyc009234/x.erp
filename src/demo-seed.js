@@ -86,8 +86,8 @@ function canonicalHash(val) {
   return crypto.createHash('sha256').update(JSON.stringify(canonicalize(val))).digest('hex');
 }
 
-function buildDemoPdfBuffer() {
-  const pages = [
+function buildDemoPdfBuffer(quote=false) {
+  const pages = quote?['Fictional supplier quote - DEMO-Q1','Sample part A - 10 units at USD 2.50 each']: [
     'x.erp Demo PDF (Fictional) - Page 1 of 2',
     'x.erp Demo PDF (Fictional) - Page 2 of 2',
   ];
@@ -255,7 +255,7 @@ function inspectDemoMixedData({
   };
 }
 
-function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管理员' } = {}) {
+function buildDemoDataset({ includeReceiptFreight = false, todayStr, adminUserId = 'u_admin', adminName = '管理员' } = {}) {
   const td = /^\d{4}-\d{2}-\d{2}$/.test(String(todayStr || '')) ? String(todayStr) : fmtDate(new Date());
   const { start: monthStart, end: monthEnd, ym } = monthBounds(td);
   const dAgo = n => shiftDate(td, -Math.max(0, n));
@@ -734,7 +734,7 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
     },
     {
       id: 'demo_sd_po2', no: sdPo2No, dir: 'in', type: '采购入库', date: dPo2, wh: 'w1', storeId: 'w1', status: '正常',
-      srcOrderId: 'demo_po_2', srcOrderKind: 'purchase', srcNo: po2No,
+      ...(includeReceiptFreight ? {freightPending:true} : {}), srcOrderId: 'demo_po_2', srcOrderKind: 'purchase', srcNo: po2No,
       items: [{ productId: 'demo_p4', sourceLineId: 'demo_po2_l1', qty: 100, cost: 12 }],
       remark: '采购入库示例', operator: '示例-赵仓管', createdAt: dPo2,
     },
@@ -908,6 +908,7 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       linkedItems: [{ productId: 'demo_p3', sku: 'DEMO-H0001', name: '示例-工业润滑脂 5kg', unit: '桶', expectedQty: 12, poLineIndex: 0 }],
       destAddress: '示例市高新区科技一路10号主仓',
       itemSummary: '示例-工业润滑脂 5kg×12桶',
+      boxes:[1,2].map(seq=>({id:'demo_box_'+seq,seq,original:{length:40,width:30,height:20,cbm:0.024,kg:seq===1?5:6},checks:seq===1?[{length:41,width:30,height:20,cbm:0.0246,kg:5.1,by:adminName,at:stamp(dAgo(1))}]:[]})),
       totalPieces: 2, routeId: 'demo_prt_1', routeName: '示例-中转至主仓双站路线',
       routeSteps: [
         {
@@ -935,7 +936,17 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       ],
     },
   ];
-  const parcelConsolidations = [];
+  const carrier=suppliers[0];
+  const batch={id:'demo_cons_1',code:'DEMO-HB-01',masterTrackingNo:'DEMO-MASTER-01',mode:'Air',carrier:carrier.name,
+    parcelIds:['demo_ip_1'],verifiedMap:{},status:'已合并',createdAt:stamp(dAgo(1)),createdBy:adminName,logs:[],routeSteps:[]};
+  const parcelConsolidations=includeReceiptFreight?[batch]:[];
+  if(includeReceiptFreight)Object.assign(inboundParcels[0],{consolidationId:batch.id,consolidationCode:batch.code});
+  const input={reference:'DEMO-FWD-01',sheet:'Demo',headers:['Tracking','kg','Amount'],rows:[['DEMO-TRK-0001','11.2','22.40']],numbers:[2],
+    map:{tracking:0,kg:1,amount:2},rule:{carrierId:carrier.id,mode:batch.mode,currency:'CNY',level:'parcel',basis:'kg',price:'2',minimum:'0',precision:2,rounding:'nearest',kgTol:'0',cbmTol:'0',amountTol:'0'}};
+  const result=require('./parcel-statement').compare(batch,inboundParcels,input,msg=>{throw Error(msg);});
+  const snapshot={result,orders:['demo_po_4'],carrier:carrier.name,code:batch.code,master:batch.masterTrackingNo};
+  const parcelStatements=[{id:'demo_statement_1',batchId:batch.id,version:1,input,...snapshot,by:adminName,operatorId:adminUserId,at:stamp(dAgo(1)),
+    stamp:require('node:crypto').createHash('sha256').update(JSON.stringify([input,snapshot])).digest('hex')}];
 
   // Deliveries
   const deliveries = [
@@ -1257,7 +1268,10 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
   const demoPdfBuf = buildDemoPdfBuffer();
   const demoPdfB64 = demoPdfBuf.toString('base64');
   const demoPdfSize = demoPdfBuf.length;
+  const sampleQuote=buildDemoPdfBuffer(true);
   const documentFiles = [
+    ...includeReceiptFreight?[{id:'demo_quote_1',col:'suppliers',recordId:carrier.id,by:adminUserId,uploaderName:adminName,at:stamp(dSo1),
+      quote:{title:'DEMO-Q1',date:dSo1,note:'Demo'},name:'DEMO-Q1.pdf',mime:'application/pdf',size:sampleQuote.length}]:[],
     {
       id: 'demo_docf_1', col: 'sales', recordId: 'demo_so_1',
       by: adminUserId, uploaderName: adminName, at: stamp(dSo1),
@@ -1595,8 +1609,9 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       shipBills,
       parcelStations,
       parcelRoutes,
+      parcelFees:[{id:'demo_ip_1:-1',parcelId:'demo_ip_1',index:-1,revision:'demo-leg',reference:'DEMO-LEG-01',amount:'12.50',currency:'CNY',payee:'supplier'}],
       inboundParcels,
-      parcelConsolidations,
+      parcelConsolidations,parcelStatements:includeReceiptFreight?parcelStatements:[],
       supplierShipments,
       deliveries,
       finance,
@@ -1642,6 +1657,7 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       todos,
       images: [
         { id: 'ct_demo_ct_1_demopdf1', mime: 'application/pdf', data: demoPdfB64 },
+        ...includeReceiptFreight?[{id:'doc_demo_quote_1',mime:'application/pdf',data:sampleQuote.toString('base64')}]:[],
         { id: 'doc_demo_docf_1', mime: 'application/pdf', data: demoPdfB64 },
       ],
     },

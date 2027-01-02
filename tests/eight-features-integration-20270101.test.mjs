@@ -563,15 +563,24 @@ test('I6 (Dot P1 #3): Demo sales & purchase contract templates generate cleanly 
 test('I7 (Dot P2 #4): Demo multi-page PDF attachments (contract + documentFiles), backup/restore, clear, formal immunity, mixed guard', async () => {
   const p = await startPortalDemo();
   try {
-    // 1. Both PDFs download as valid 2-page %PDF-
-    for (const url of ['/api/contracts/demo_ct_1/files/demopdf1', '/api/document-files/sales/demo_so_1/demo_docf_1']) {
+    // The contract is separate from the two documentFiles records.
+    const attachments = [
+      ['ct_demo_ct_1_demopdf1', '/api/contracts/demo_ct_1/files/demopdf1'],
+      ['doc_demo_docf_1', '/api/document-files/sales/demo_so_1/demo_docf_1'],
+      ['doc_demo_quote_1', '/api/document-files/suppliers/demo_s1/demo_quote_1'],
+    ];
+    async function readPdf(url) {
       const r = await fetch(`${p.base}${url}`, { headers: { Authorization: `Bearer ${p.token}` } });
       assert.equal(r.status, 200, `${url} status`);
       assert.equal(r.headers.get('content-type'), 'application/pdf');
       const buf = Buffer.from(await r.arrayBuffer());
       assert.equal(buf.subarray(0, 5).toString('ascii'), '%PDF-');
       assert.ok(buf.toString('latin1').includes('/Count 2'), `${url} must be 2-page PDF`);
+      return buf;
     }
+    const originals = new Map();
+    for (const [id, url] of attachments) originals.set(id, await readPdf(url));
+    assert.notDeepEqual(originals.get('doc_demo_quote_1'), originals.get('doc_demo_docf_1'));
 
     // 2. Demo status is clean (mixed === false) even with seeded PDFs in images table
     const st0 = await ok(p.base, p.token, 'GET', '/api/demo/status');
@@ -579,12 +588,22 @@ test('I7 (Dot P2 #4): Demo multi-page PDF attachments (contract + documentFiles)
 
     // 3. Backup & restore round-trip preserves documentFiles & PDF blobs
     const bk = await ok(p.base, p.token, 'GET', '/api/backup');
-    assert.equal(bk.data.documentFiles.length, 1);
-    assert.ok(bk.data.images.some(x => x.id === 'ct_demo_ct_1_demopdf1' && x.mime === 'application/pdf'));
-    assert.ok(bk.data.images.some(x => x.id === 'doc_demo_docf_1' && x.mime === 'application/pdf'));
+    const files = bk.data.documentFiles;
+    assert.deepEqual(files.map(f => f.id).sort(), ['demo_docf_1', 'demo_quote_1']);
+    const sales = files.find(f => f.id === 'demo_docf_1');
+    const quote = files.find(f => f.id === 'demo_quote_1');
+    assert.deepEqual([sales.col, sales.recordId], ['sales', 'demo_so_1']);
+    assert.deepEqual([quote.col, quote.recordId, quote.quote.title, quote.name],
+      ['suppliers', 'demo_s1', 'DEMO-Q1', 'DEMO-Q1.pdf']);
+    for (const [id] of attachments) {
+      const image = bk.data.images.find(x => x.id === id);
+      assert.equal(image?.mime, 'application/pdf', id);
+      assert.deepEqual(Buffer.from(image.data, 'base64'), originals.get(id), id);
+    }
     await ok(p.base, p.token, 'POST', '/api/restore', bk);
-    const rAfter = await fetch(`${p.base}/api/document-files/sales/demo_so_1/demo_docf_1`, { headers: { Authorization: `Bearer ${p.token}` } });
-    assert.equal(rAfter.status, 200);
+    for (const [id, url] of attachments) assert.deepEqual(await readPdf(url), originals.get(id), id);
+    const restored = await ok(p.base, p.token, 'GET', '/api/demo/status');
+    assert.equal(restored.mixed, false, JSON.stringify(restored.mixedSummary));
 
     // 4. Formal ledger has zero demo PDFs
     await ok(p.base, p.token, 'POST', '/api/portal/switch', { company: 'default' });

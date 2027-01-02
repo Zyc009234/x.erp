@@ -1331,8 +1331,18 @@ test('Dot 12:36 P2: recognized scan-rule miss never auto-creates raw label as dr
 
   // 5) Guard checks across mountProductCombo, productPicker, and both pick handlers (stock-in & purchase order)
   assert.match(afterHtml, /result\.parsedScan\?\.matched[\s\S]{0,160}newSku:result\.parsedScan\.sku/);
-  assert.match(afterHtml, /function productPicker\(\{wh, have = \[\], onPick, newName, newSku\}\)/);
+  assert.match(afterHtml, /function productPicker\(\{wh, have = \[\], onPick, newName, newSku, orderKind\}\)/);
   assert.match(afterHtml, /dir === 'in' && can\('prod\.edit'\) && !qr && !parsedScan\?\.matched/);
   assert.match(afterHtml, /kind === 'purchase' && can\('prod\.edit'\) && !qr && !parsedScan\?\.matched/);
   assert.match(afterHtml, /但商品档案中未找到该编码，请先新建商品档案/);
+});
+
+test('Order picker validates entered and converted quantities before committing rows',()=>{
+  const source=afterHtml;
+  const valid=vm.runInNewContext(slice(source,'function validPickerQty(','function productPicker(')+';validPickerQty',{rateOf:(_,unit)=>unit==='box'?10:1});
+  for(const raw of ['','0','-1','Infinity','1.25','9007199254740991'])assert.equal(valid({},raw,'box'),false);
+  assert.equal(valid({},'3','box'),true);
+  assert.equal(valid({dec:true},'0.0001','kg'),true);
+  assert.equal(valid({dec:true},'0.00001','kg'),false);
+  assert.equal(valid({dec:true,serial:true},'0.5','box'),false);
 });

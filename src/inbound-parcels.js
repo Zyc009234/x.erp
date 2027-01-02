@@ -1049,7 +1049,7 @@ function createInboundParcels(deps) {
     const lastActivityAt = (lastConfirmed && lastConfirmed.receivedAt) || p.createdAt || '';
     const elapsedMs = lastActivityAt ? Math.max(0, Date.now() - (Date.parse(lastActivityAt) || Date.now())) : 0;
     const stagnantHoursElapsed = +(elapsedMs / 36e5).toFixed(1);
-    const isStagnant = p.status !== '已完成' && cfg.stagnantAlertEnabled && stagnantHoursElapsed >= cfg.stagnantHours;
+    const isStagnant = p.status !== '已完成' && p.status !== '已撤回' && cfg.stagnantAlertEnabled && stagnantHoursElapsed >= cfg.stagnantHours;
     return {
       ...p,
       lastConfirmedStation: lastConfirmed ? lastConfirmed.stationName : '',
@@ -1062,6 +1062,59 @@ function createInboundParcels(deps) {
     };
   };
 
+  // Original dimensions are immutable. Subsequent measurements append a revision.
+  const measurement = a => {
+    const [length,width,height,weight]=['length','width','height','kg'].map(k=>{
+      if (a[k]==null || String(a[k]).trim()==='' || a[k]==='-') return null;
+      if (!/^\d+(?:\.\d{1,6})?$/.test(a[k]) || !(+a[k]>0 && +a[k]<=100000)) fail('请核对箱规');
+      return +a[k];
+    });
+    const average=a.weightKind==='average';
+    return {length,width,height,kg:average?null:weight,averageKg:average?weight:null,
+      cbm:length&&width&&height?+(length*width*height/1e6).toFixed(9):null};
+  };
+  function recordBoxes(ctx,p,boxes,leg){
+    if(!boxes?.length)return;
+    if(!Array.isArray(boxes)||boxes.length>1000||p.boxes?.length||p.consolidationId)fail('请核对箱规');
+    const fees=boxes.map(x=>String(x.fee??''));
+    if(fees.some(Boolean)){
+      if(!leg||leg.amount!==''||fees.some(x=>!/^\d{1,8}(\.\d{1,2})?$/.test(x)))fail('逐箱运费与整票运费不可重复');
+      leg.amount=(fees.reduce((s,x)=>s+Math.round(+x*100),0)/100).toFixed(2);
+      leg.boxFees=fees;
+    }
+    p.boxes=boxes.map((a,i)=>({id:uid(),seq:i+1,original:measurement(a),checks:[]}));
+    p.totalPieces=boxes.length;
+  }
+  function supplementBoxes(ctx,p,boxes){
+    if(!Array.isArray(boxes)||boxes.length!==p.totalPieces||p.boxes?.length||deps.lockedLeg(p)||p.status==='已撤回'||boxes.some(b=>b.fee))fail('请核对箱规',409);
+    const draft={totalPieces:p.totalPieces};
+    recordBoxes(ctx,draft,boxes);
+    p.boxes=draft.boxes;
+    appendLog(p,ctx,'boxes',{note:'补录箱规'});
+  }
+  route('POST','/api/inbound-parcels/:id/boxes',ctx=>tx(()=>{
+    requireWrite(ctx);ensureEnabled();
+    const p=get('inboundParcels',ctx.params.id);
+    if(!p)fail('包裹记录不存在',404);
+    supplementBoxes(ctx,p,ctx.body.boxes);
+    put('inboundParcels',p);
+    audit(ctx,'补录箱规',p.id);
+    return {ok:true};
+  }));
+  route('POST','/api/inbound-parcels/:id/measure',ctx=>tx(()=>{
+    requireWrite(ctx);ensureEnabled();
+    const p=get('inboundParcels',ctx.params.id);
+    if (p?.status==='已撤回') fail('关联发货已撤回',409);
+    const box=p?.boxes?.find(x=>x.id===ctx.body.boxId);
+    if(!box||deps.lockedLeg(p))fail('请核对箱规',409);
+    const current=box.checks.at(-1)||box.original;
+    const next=measurement(ctx.body);
+    if(!['length','width','height','kg'].some(k=>next[k]!=null))fail('请核对箱规');
+    for(const k of ['length','width','height','kg'])next[k]??=current[k];
+    box.checks.push({...measurement(next),at:nowIso(),by:ctx.user.name});
+    appendLog(p,ctx,'measure',{note:box.id});
+    put('inboundParcels',p);return box;
+  }));
   const createParcelRecord = (ctx, payload, importSource = 'manual') => {
     const cfg = getConfig();
     const trackingNo = asText(payload.trackingNo, 120);
@@ -1149,6 +1202,8 @@ function createInboundParcels(deps) {
       routeName,
       stepCount: routeSteps.length,
     });
+    recordBoxes(ctx,rec,payload.boxes,payload.leg);
+    deps.registerLeg(ctx,rec,-1,payload.leg);
     put('inboundParcels', rec);
     return rec;
   };
@@ -1335,12 +1390,12 @@ function createInboundParcels(deps) {
     if (!canView(ctx) || !cfg.enabled) {
       return { enabled: false, pendingCount: 0, inTransitCount: 0, exceptionCount: 0, stagnantCount: 0, needsReviewCount: 0, totalActive: 0, carrierQueryConfigured: false };
     }
-    const all = (list('inboundParcels') || []).map(p => enrichParcel(p, cfg));
+    const all = (list('inboundParcels') || []).filter(p=>!p.archivedAt).map(p => enrichParcel(p, cfg));
     const pendingCount = all.filter(p => p.status === '待签收').length;
     const inTransitCount = all.filter(p => p.status === '在途').length;
     const exceptionCount = all.filter(p => p.status === '异常').length;
     const stagnantCount = all.filter(p => p.isStagnant).length;
-    const needsReviewCount = all.filter(p => p.needsTrackingReview && !p.trackingNo).length;
+    const needsReviewCount = all.filter(p => p.status !== '已撤回' && p.needsTrackingReview && !p.trackingNo).length;
     return {
       enabled: true,
       total: all.length,
@@ -1540,12 +1595,54 @@ function createInboundParcels(deps) {
     });
   };
 
+  const canArchive = ctx => ctx.user.role === 'admin' || ctx.perms.has('parcel.archive');
+  // Build once per request. Order-level dependencies cannot always be attributed to a single parcel.
+  function archiveCheck(ctx) {
+    const orders = new Map(list('purchases').map(o=>[o.id,o]));
+    const receipts = new Set(list('stockDocs').map(d=>d.srcOrderId));
+    const payments = new Set(list('finance').map(f=>f.ref));
+    const applied = new Set(list('partyPayments').flatMap(r=>(r.appliedOrders||[]).map(a=>a.orderId)));
+    const costs = list('landedCostAdjustments');
+    const adjusted = new Set(costs.map(a=>a.purchaseId));
+    const charged = new Set([...costs.map(a=>a.receiptFreight?.leg?.parcelId), ...list('parcelFees').filter(r=>!r.cancelled).map(r=>r.parcelId)]);
+    return p => {
+      if (p.status !== '已撤回') return '仅限已撤回运单';
+      const po = orders.get(p.purchaseOrderId);
+      if (!deps.canViewOrder(ctx,'purchase',po)) return '请核对采购单及查看权限';
+      if (p.archivedAt) return ''; // Restoration only returns the row to withdrawn history.
+      if (p.finalVerified || p.routeSteps?.some(st=>st.status==='confirmed'||st.receivedAt) || p.logs?.some(l=>l.action==='confirm_step')) return '已有签收历史';
+      if (p.consolidationId || charged.has(p.id) || adjusted.has(po.id)) return '已关联运输批次或费用';
+      if (receipts.has(po.id) || po.items?.some(i=>i.fulfilledQty>0) || po.status==='已入库') return '采购单已有入库记录';
+      if (po.paid || po.paidKeys?.length || payments.has(po.no) || applied.has(po.id)) return '采购单已有付款记录';
+      return '';
+    };
+  }
+  route('POST','/api/inbound-parcels/:id/archive',ctx=>tx(()=>{
+    requireView(ctx);
+    ensureEnabled();
+    if (!canArchive(ctx)) fail('无归档权限',403);
+    const p = get('inboundParcels',ctx.params.id);
+    if (!p) fail('包裹记录不存在',404);
+    const action = p.archivedAt ? 'restore' : 'archive';
+    if (ctx.body?.action !== action || ctx.body.confirmed !== true) fail('请确认当前归档状态',409);
+    const reason = archiveCheck(ctx)(p);
+    if (reason) fail(reason,409);
+    const note = p.archivedAt ? '恢复至已撤回列表' : '归档已撤回运单';
+    appendLog(p,ctx,action,{note});
+    p.archivedAt = p.archivedAt ? '' : nowIso();
+    put('inboundParcels',p);
+    audit(ctx,'inboundParcel',p.id,note+' '+(p.trackingNo||p.id));
+    return {ok:true};
+  }));
+
   // ---------- Parcels List & CRUD ----------
   route('GET', '/api/inbound-parcels', ctx => {
     requireView(ctx);
     ensureEnabled();
     const cfg = getConfig();
-    const allRaw = (list('inboundParcels') || []).slice().sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    const archived = (ctx.query?.get?.('archived') || ctx.query?.archived) === '1';
+    if (archived && !canArchive(ctx)) fail('无归档权限',403);
+    const allRaw = (list('inboundParcels') || []).filter(p=>!!p.archivedAt===archived).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
     const all = allRaw.map(p => enrichParcel(p, cfg));
 
     const sourceCountMap = new Map();
@@ -1555,7 +1652,7 @@ function createInboundParcels(deps) {
     const extraSources = new Map();
     let unspecPending = 0, unspecStagnant = 0;
     for (const p of all) {
-      if (p.status === '已完成') continue;
+      if (p.status === '已完成' || p.status === '已撤回') continue;
       if (!p.purchaseSourceId && !p.purchaseSourceName) {
         unspecPending++;
         if (p.isStagnant) unspecStagnant++;
@@ -1584,6 +1681,11 @@ function createInboundParcels(deps) {
     ];
 
     const filtered = filterParcels(all, ctx.query || {});
+    const withdrawn = filtered.filter(p=>p.status==='已撤回');
+    if (withdrawn.length && canArchive(ctx)) {
+      const check = archiveCheck(ctx);
+      for (const p of withdrawn) p.archiveReason = check(p);
+    }
 
     return {
       items: filtered,
@@ -1594,7 +1696,7 @@ function createInboundParcels(deps) {
         completed: all.filter(p => p.status === '已完成').length,
         exception: all.filter(p => p.status === '异常').length,
         stagnant: all.filter(p => p.isStagnant).length,
-        needsReview: all.filter(p => p.needsTrackingReview && !p.trackingNo).length,
+        needsReview: all.filter(p => p.status !== '已撤回' && p.needsTrackingReview && !p.trackingNo).length,
       },
       sourcePendingCounts,
       config: configResponse(cfg),
@@ -1654,8 +1756,10 @@ function createInboundParcels(deps) {
     ensureEnabled();
     const cfg = getConfig();
     const p = get('inboundParcels', ctx.params.id);
+    if (p?.status==='已撤回') fail('关联发货已撤回',409);
     if (!p) fail('包裹记录不存在', 404);
     const b = ctx.body || {};
+    if(p.consolidationId&&Number(b.totalPieces||p.totalPieces)!==p.totalPieces)fail('请核对箱规');
     const changes = [];
     const prevTrackSnapshot = {
       trackingNo: p.trackingNo || '',
@@ -1744,6 +1848,7 @@ function createInboundParcels(deps) {
         if (maxConfirmedPieces > 0 && nextPieces < maxConfirmedPieces) {
           fail(`已有站点实收确认 ${maxConfirmedPieces} 件，包裹总件数不能小于已确认件数`, 409);
         }
+        if(b.boxes?.length&&nextPieces!==p.totalPieces)fail('请核对箱规',409);
         p.totalPieces = nextPieces;
         changes.push(`更新包裹件数为 ${p.totalPieces}`);
       }
@@ -1783,6 +1888,9 @@ function createInboundParcels(deps) {
       p.carrierTrackingNote = (hadTraceData ? '运单或承运商已变更，旧轨迹已归档保留，待重新查询。' : '') + initTrack.carrierTrackingNote;
       changes.push('已归档并重置旧轨迹状态（不影响已确认站内签收）');
     }
+    if(p.boxes?.length&&p.totalPieces!==p.boxes.length)fail("请核对箱规");
+    if(b.boxes?.length){supplementBoxes(ctx,p,b.boxes);changes.push('补录箱规');}
+    for(const x of b.legEdits||[])deps.registerLeg(ctx,p,x.index,x);
     if (changes.length) {
       p.updatedAt = nowIso();
       appendLog(p, ctx, 'update_meta', { note: changes.join('；') });
@@ -1891,6 +1999,7 @@ function createInboundParcels(deps) {
 
   // ---------- Sequential Confirm / Scan Confirm ----------
   const confirmStepInternal = (ctx, p, { stationId, stepIndex, receiver, receivedAt, pieces, note, entryMode: rawEntryMode, proxyNote, source = 'manual' }) => {
+    if (p.status==='已撤回') fail('关联发货已撤回',409);
     const steps = p.routeSteps || [];
     if (!steps.length) fail('该包裹没有有效路线站点');
     let targetIdx = -1;
@@ -1955,8 +2064,10 @@ function createInboundParcels(deps) {
     const confirmChannel = source || 'manual';
 
     target.status = 'confirmed';
+    deps.registerLeg(ctx,p,targetIdx,ctx.body?.leg);
     target.receiver = effReceiver;
     target.receivedAt = effAt;
+    target.piecesExplicit = Number.isFinite(pcRaw) && pcRaw>0;
     target.pieces = effPieces;
     target.note = effNote;
     target.confirmedBy = operatorName;
@@ -2104,6 +2215,7 @@ function createInboundParcels(deps) {
     requireWrite(ctx);
     ensureEnabled();
     const p = get('inboundParcels', ctx.params.id);
+    if (p?.status==='已撤回') fail('关联发货已撤回',409);
     if (!p) fail('包裹记录不存在', 404);
     const b = ctx.body || {};
     const reason = asText(b.reason, 200);
@@ -2137,6 +2249,7 @@ function createInboundParcels(deps) {
     requireWrite(ctx);
     ensureEnabled();
     const p = get('inboundParcels', ctx.params.id);
+    if (p?.status==='已撤回') fail('关联发货已撤回',409);
     if (!p) fail('包裹记录不存在', 404);
     const b = ctx.body || {};
     const steps = p.routeSteps || [];
@@ -2168,6 +2281,7 @@ function createInboundParcels(deps) {
     requireWrite(ctx);
     ensureEnabled();
     const p = get('inboundParcels', ctx.params.id);
+    if (p?.status==='已撤回') fail('关联发货已撤回',409);
     if (!p) fail('包裹记录不存在', 404);
     const reason = asText(ctx.body?.reason, 240);
     if (!reason) fail('请填写撤销原因（用于留痕审计）');
@@ -2188,6 +2302,7 @@ function createInboundParcels(deps) {
       previousConfirmChannel: st.confirmChannel || '',
       previousProxyNote: st.proxyNote || '',
     };
+    deps.registerLeg(ctx,p,lastIdx,null,true);
     st.status = 'pending';
     st.receiver = '';
     st.receivedAt = '';
@@ -2422,6 +2537,7 @@ function createInboundParcels(deps) {
     ensureEnabled();
     const cfg = getConfig();
     const p = get('inboundParcels', ctx.params.id);
+    if (p?.status==='已撤回') fail('关联发货已撤回',409);
     if (!p) fail('包裹记录不存在', 404);
     const force = ctx.body?.force === true;
     return await queryOneParcelTracking(ctx, p, cfg, { force });
@@ -2437,7 +2553,7 @@ function createInboundParcels(deps) {
     if (Array.isArray(b.parcelIds)) {
       ids = [...new Set(b.parcelIds.map(x => str(x, 64)).filter(Boolean))].slice(0, 50);
     } else if (b.filter && typeof b.filter === 'object') {
-      const all = (list('inboundParcels') || []).map(p => enrichParcel(p, cfg));
+      const all = (list('inboundParcels') || []).filter(p=>!p.archivedAt).map(p => enrichParcel(p, cfg));
       ids = filterParcels(all, b.filter).filter(x => x.status !== '已完成' && x.status !== '已撤回').slice(0, 50).map(x => x.id);
     }
     if (!ids.length) {
@@ -2581,10 +2697,18 @@ function createInboundParcels(deps) {
     const b = ctx.body || {};
     const parcelIds = [...new Set((Array.isArray(b.parcelIds) ? b.parcelIds : []).map(x => str(x, 64)).filter(Boolean))];
     if (!parcelIds.length) fail('请选择至少一张需要合并运输的原始运单');
-    const parcels = parcelIds.map(pid => {
+    // Ledger review is optional for the original consolidation form.
+    const review = b.ledgerReview;
+    if (review !== undefined && (!Array.isArray(review) || review.length !== parcelIds.length || b.parcelIds.length !== parcelIds.length))
+      fail('请核对重复运单',409);
+    const parcels = parcelIds.map((pid,index) => {
       const p = get('inboundParcels', pid);
       if (!p) fail(`原始包裹不存在（ID: ${pid}）`);
+      if (p.status==='已撤回') fail('关联发货已撤回',409);
       if (p.consolidationId) fail(`运单「${p.trackingNo || p.waybillNo || p.id}」已关联其他合并运输单，请先拆分`);
+      if (review && (p.archivedAt || p.status==='已完成' ||
+        ['id','createdAt','status','totalPieces','trackingNo','waybillNo','plateNo'].some(k=>review[index]?.[k]!==p[k])))
+        fail('运单已变更，请重新选择',409);
       return p;
     });
     let routeSnapshot = { routeId: '', routeName: '', routeSteps: [] };
@@ -2596,6 +2720,7 @@ function createInboundParcels(deps) {
     const cons = {
       id: uid(),
       code,
+      mode:asText(b.mode,60),
       masterTrackingNo: asText(b.masterTrackingNo, 120),
       carrier: asText(b.carrier, 80),
       ...routeSnapshot,
@@ -2626,11 +2751,13 @@ function createInboundParcels(deps) {
     if (!cons) fail('合并运输单不存在', 404);
     const parcelIds = [...new Set((Array.isArray(ctx.body?.parcelIds) ? ctx.body.parcelIds : []).map(x => str(x, 64)).filter(Boolean))];
     if (!parcelIds.length) fail('请选择要加入的包裹');
+    deps.checkBatch(cons);
     const added = [];
     for (const pid of parcelIds) {
       if ((cons.parcelIds || []).includes(pid)) continue;
       const p = get('inboundParcels', pid);
       if (!p) fail(`包裹不存在（ID: ${pid}）`);
+      if (p.status==='已撤回') fail('关联发货已撤回',409);
       if (p.consolidationId && p.consolidationId !== cons.id) fail(`运单「${p.trackingNo || p.waybillNo || p.id}」已在其他合并单中`);
       cons.parcelIds.push(pid);
       p.consolidationId = cons.id;
@@ -2652,6 +2779,7 @@ function createInboundParcels(deps) {
     const cons = get('parcelConsolidations', ctx.params.id);
     if (!cons) fail('合并运输单不存在', 404);
     const b = ctx.body || {};
+    deps.checkBatch(cons);
     const splitIds = [...new Set((Array.isArray(b.parcelIds) ? b.parcelIds : []).map(x => str(x, 64)).filter(Boolean))];
     if (!splitIds.length) fail('请选择需要拆分的运单');
     const splitSet = new Set(splitIds);
@@ -2723,14 +2851,19 @@ function createInboundParcels(deps) {
     }
 
     const pcRaw = Number(b.verifiedPieces);
-    if (!Number.isFinite(pcRaw) || pcRaw <= 0) {
-      fail('请填写实核包裹件数（须大于 0）', 400);
+    if (!Number.isInteger(pcRaw)||pcRaw<0||pcRaw>99999||!String(b.verifiedPieces??'').trim()||(!pcRaw&&!asText(b.note,200))) {
+      fail('请核对件数，全部缺件请填写备注',400);
     }
     const verifiedPieces = Math.min(99999, Math.round(pcRaw));
+    const receivedBoxIds=verifiedPieces===0&&p.boxes?.length&&!b.receivedBoxIds?[]:b.receivedBoxIds;
+    if(receivedBoxIds!==undefined&&(!Array.isArray(receivedBoxIds)||receivedBoxIds.length!==verifiedPieces||
+       new Set(receivedBoxIds).size!==verifiedPieces||receivedBoxIds.some(id=>!p.boxes?.some(box=>box.id===id))))fail('请核对实收箱号');
     const expectedPieces = p.totalPieces || 1;
     const steps = Array.isArray(p.routeSteps) ? p.routeSteps : [];
 
-    if (b.confirmFinalStep && p.status !== '已完成') {
+    if(!verifiedPieces){
+      if(steps.slice(0,-1).some(st=>st.status!=='confirmed'))fail('请核对站点');
+    } else if (b.confirmFinalStep && p.status !== '已完成') {
       const firstPendingIdx = steps.findIndex(st => st.status !== 'confirmed');
       if (firstPendingIdx < steps.length - 1) {
         const prev = steps[firstPendingIdx];
@@ -2762,7 +2895,7 @@ function createInboundParcels(deps) {
       shortage: isShortage,
       invalidated: false,
       expectedPieces,
-      verifiedPieces,
+      verifiedPieces,receivedBoxIds,
       shortageQty: isShortage ? (expectedPieces - verifiedPieces) : 0,
       verifiedBy: ctx.user.name || ctx.user.username || '',
       verifiedAt: nowIso(),
@@ -2773,7 +2906,7 @@ function createInboundParcels(deps) {
       consolidationId: cons.id,
       consolidationCode: cons.code,
       expectedPieces,
-      verifiedPieces,
+      verifiedPieces,receivedBoxIds,
       note: isShortage
         ? `合并运输单 ${cons.code} 核对发现缺件（实核 ${verifiedPieces} / 应收 ${expectedPieces} 件，少 ${expectedPieces - verifiedPieces} 件）`
         : `合并运输单 ${cons.code} 最终核对通过（实核 ${verifiedPieces} 件）`,
@@ -4040,7 +4173,7 @@ function createInboundParcels(deps) {
       });
     }
 
-    const rawPkgs = Array.isArray(b.packages) && b.packages.length ? b.packages : [{
+    let rawPkgs = Array.isArray(b.packages) && b.packages.length ? b.packages : [{
       trackingNo: b.trackingNo,
       waybillNo: b.waybillNo,
       plateNo: b.plateNo,
@@ -4052,6 +4185,9 @@ function createInboundParcels(deps) {
       pieces: b.pieces || 1,
       routeId: b.routeId,
     }];
+    if(rawPkgs.length>1)rawPkgs=rawPkgs.filter(pk=>pk.pendingTracking===true||pk.boxes?.length||pk.leg||Number(pk.pieces)>1||
+      [pk.trackingNo,pk.carrier,pk.waybillNo,pk.plateNo,pk.driverContact,pk.remark].some(x=>asText(x,120)));
+    if(!rawPkgs.length||rawPkgs.length>50)fail('请核对运单');
     const seenPkgNos = new Set();
     const packages = rawPkgs.slice(0, 50).map((pk, idx) => {
       const modeObj = resolveTransportMode(cfg, pk.transportModeId, pk.transportModeName);
@@ -4145,6 +4281,15 @@ function createInboundParcels(deps) {
       }
     }
 
+    rawPkgs.forEach((pk,i)=>{
+      if(!pk.leg&&!pk.boxes?.length)return;
+      if(parcelIds.length!==rawPkgs.length)fail('请核对站点');
+      const parcel=get('inboundParcels',parcelIds[i]);
+      recordBoxes(ctx,parcel,pk.boxes,pk.leg);
+      packages[i].pieces=parcel.totalPieces;
+      put('inboundParcels',parcel);
+      deps.registerLeg(ctx,parcel,-1,pk.leg);
+    });
     const priorStockDocIds = (list('stockDocs') || [])
       .filter(d => d && d.srcOrderId === po.id && d.dir === 'in' && d.status === '正常')
       .map(d => d.id);
@@ -4247,7 +4392,8 @@ function createInboundParcels(deps) {
     }
     if (Array.isArray(b.packages) && b.packages.length) {
       if (anyConfirmedStep) fail('关联包裹已有站点签收确认记录，不能改写发货包裹明细（如需修正运单请在快递签收台账编辑该包裹并保留历史）', 409);
-      const nextPkgs = [];
+      if(b.packages.length!==s.packages.length)fail('请核对站点');
+      const nextPkgs = [],nextIds=[];
       for (let i = 0; i < b.packages.length; i++) {
         const pk = b.packages[i];
         const prevPk = s.packages[i] || null;
@@ -4269,13 +4415,47 @@ function createInboundParcels(deps) {
           transportModeId: modeObj ? modeObj.id : '',
           transportModeName: modeObj ? modeObj.name : '',
           pieces,
-          routeId: str(pk.routeId, 64) || (prevPk?.routeId || ''),
+          routeId: pk.routeId===undefined?prevPk?.routeId||'':str(pk.routeId,64),
           remark: asText(pk.remark, 200),
         };
         nextPkgs.push(npk);
         // Propagate tracking correction to untouched linked parcel with trace reset
         const linkedP = s.parcelIds[i] ? get('inboundParcels', s.parcelIds[i]) : null;
+        if(pk.voidRow&&(hasReceived||po.paid||po.paidKeys?.length||linkedP?.logs?.some(l=>l.action==='confirm_step')||
+          list('stockDocs').some(d=>d.supplierShipmentId===s.id)||list('landedCostAdjustments').some(a=>a.purchaseId===po.id)))fail('请核对运单',409);
+        if(pk.voidRow && !linkedP){
+          if(s.parcelIds?.length||!prevPk.pkgId||prevPk.pkgId!==pk.voidRow)fail('请核对运单',409);
+          (s.voidPackages??=[]).push({...prevPk,at:nowIso(),by:ctx.user.name});
+          changes.push('作废 '+(prevPk.trackingNo||prevPk.pkgId));
+          nextPkgs.pop();continue;
+        }
+        if(pk.boxes?.length&&!pk.voidRow){
+          if(!linkedP||pieces!==linkedP.totalPieces)fail('请核对箱规',409);
+          supplementBoxes(ctx,linkedP,pk.boxes);
+        }
+        if(linkedP&&(linkedP.consolidationId||deps.lockedLeg(linkedP)||hasReceived)&&
+          (npk.trackingNo!==prevPk.trackingNo||npk.pieces!==prevPk.pieces||npk.waybillNo!==prevPk.waybillNo))fail('请核对站点',409);
+        if(pk.voidRow||npk.routeId!==(prevPk.routeId||'')){
+          if(!linkedP||linkedP.consolidationId||hasReceived||linkedP.status==='异常'||deps.lockedLeg(linkedP))fail('请核对站点',409);
+          if(pk.voidRow){
+            if(pk.voidRow!==linkedP.id)fail('请刷新后核对',409);
+            deps.registerLeg(ctx,linkedP,-1,null,true);
+            linkedP.status='已撤回';
+            appendLog(linkedP,ctx,'withdraw',{note:s.no});
+            put('inboundParcels',linkedP);
+            (s.voidPackages??=[]).push({...prevPk,parcelId:linkedP.id,at:nowIso()});
+            nextPkgs.pop();continue;
+          }
+          (linkedP.routeHistory??=[]).push({steps:linkedP.routeSteps,at:nowIso(),by:ctx.user.name});
+          Object.assign(linkedP,buildRouteSteps(npk.routeId),{currentStepIndex:0});
+          recomputeParcelStatus(linkedP);
+          appendLog(linkedP,ctx,'route',{note:linkedP.routeName});
+        }
+        if(linkedP?.boxes?.length&&linkedP.boxes.length!==pieces)fail('请核对箱规');
+        if(linkedP)nextIds.push(linkedP.id);
+        if(pk.leg&&!linkedP)fail('请核对站点');
         if (linkedP) {
+          deps.registerLeg(ctx,linkedP,-1,pk.leg);
           const trackChanged = (npk.trackingNo !== (linkedP.trackingNo || '')) || (npk.carrier !== (linkedP.carrier || '')) || (npk.carrierCode !== (linkedP.carrierCode || ''));
           if (npk.trackingNo && npk.trackingNo !== linkedP.trackingNo) {
             const dup = (list('inboundParcels') || []).find(x => x.id !== linkedP.id && x.trackingNo && x.trackingNo.toLowerCase() === npk.trackingNo.toLowerCase());
@@ -4317,6 +4497,8 @@ function createInboundParcels(deps) {
           put('inboundParcels', linkedP);
         }
       }
+      if(!nextPkgs.length)fail('请核对站点');
+      s.parcelIds=nextIds;
       s.packages = nextPkgs;
       changes.push('更新运单/包裹信息');
     }
@@ -4364,6 +4546,8 @@ function createInboundParcels(deps) {
     s.logs.push({ id: uid(), action: 'withdraw', operator: s.withdrawnBy, at: s.withdrawnAt, reason, note: `撤回发货记录，原因：${reason}（保留历史，释放采购单未发数量）` });
     put('supplierShipments', s);
     for (const p of linkedParcels) {
+      if(p.consolidationId)fail('请核对站点',409);
+      for(const r of list('parcelFees').filter(x=>x.parcelId===p.id&&!x.cancelled))deps.registerLeg(ctx,p,r.index,null,true);
       p.status = '已撤回';
       appendLog(p, ctx, 'shipment_withdrawn', { reason, note: `关联发货单 ${s.no} 已撤回（保留历史，不再计入待签收）：${reason}` });
       put('inboundParcels', p);
@@ -4493,6 +4677,7 @@ function createInboundParcels(deps) {
       for (const pk of parcels) {
         let hit = existingParcels.find(p => p.trackingNo && p.trackingNo.toLowerCase() === pk.trackingNo.toLowerCase());
         if (hit) {
+          if (hit.status==='已撤回') fail('关联发货已撤回',409);
           if (hit.purchaseOrderId && hit.purchaseOrderId !== po.id) continue;
           hit.purchaseOrderId = po.id;
           hit.purchaseOrderNo = po.no;

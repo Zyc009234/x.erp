@@ -5,6 +5,7 @@
 !src/inventory-overview.js
 !src/special-materials.js
 !src/inbound-parcels.js
+!src/parcel-statement.js
 !src/contract-richtext.js
 !src/category-sku-rules.js
 !src/product-misentry.js
