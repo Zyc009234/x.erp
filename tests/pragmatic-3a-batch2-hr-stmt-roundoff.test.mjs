@@ -356,3 +356,13 @@ test('#393 grain balance modal keeps instalments separate from explicit final se
   roundOff.edit('');
   assert.equal(amount.value, '');
 });
+
+test('Grain settlement reason applies only to manual waivers and shared Spanish labels are localized',()=>{
+  assert.ok(HTML.includes('抹零原因（仅人工减免≥1元必填）'));
+  const es=JSON.parse(fs.readFileSync(path.join(ROOT,'src/vendor/i18n-es.json'),'utf8'));
+  assert.match(es['抹零原因（仅人工减免≥1元必填）'],/solo para condonaciones manuales/);
+  assert.equal(es['付款账户'],'Cuenta de pago');
+  assert.equal(es['付款日期'],'Fecha de pago');
+  assert.deepEqual(['支付司机','出纳支付','出纳结算'].map(k=>es[k]),['Pagar al conductor','Registrar pago','Liquidar saldo']);
+  assert.match(es['抹零 / 尾款减免'],/^Redondeo/);
+});

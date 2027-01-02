@@ -25744,7 +25744,7 @@ function grainBalanceModal({title, due, amountLabel, accountLabel, dateLabel, ok
         ['jiao', '抹去分（取整角）'], ['yuan', '抹去角分（取整元）'], ['ten', '抹去个位（取整十）']
       ] },
       { n: 'roundOff', l: '抹零金额（元）', type: 'number', req: 1 },
-      { n: 'roundOffReason', l: '抹零原因（≥1元必填）' },
+      { n: 'roundOffReason', l: '抹零原因（仅人工减免≥1元必填）' },
       { n: 'account', l: accountLabel, type: 'select', opts: acctOpts() },
       { n: 'date', l: dateLabel, type: 'date', req: 1 },
     ],
@@ -25995,7 +25995,7 @@ function renderGrainTransports(body) {
       const rem = +(t.remainingAmount ?? ((t.totalFee || 0) - (t.paid || 0) - (t.roundOff || 0))).toFixed(2);
       const reqKey = typeof safeUUID === 'function' ? safeUUID() : ('gtp-' + Date.now() + '-' + Math.random().toString(36).slice(2));
       grainBalanceModal({
-        title: '支付司机运费 · ' + t.no,
+        title: '<span>支付司机运费</span> · <span translate="no">' + esc(t.no) + '</span>',
         due: rem,
         amountLabel: '实付金额（元，仅尾款减免时可填 0）', accountLabel: '付款账户', dateLabel: '付款日期',
         okText: '确认支付 / 结清',
@@ -26546,7 +26546,7 @@ function renderDryingSettle(body) {
       const s = byId(settles, py.dataset.dsPay); if (!s) return;
       const reqKey = typeof safeUUID === 'function' ? safeUUID() : ('dsp-' + Date.now() + '-' + Math.random().toString(36).slice(2));
       grainBalanceModal({
-        title: '出纳支付烘干费 · ' + s.no,
+        title: '<span>出纳支付烘干费</span> · <span translate="no">' + esc(s.no) + '</span>',
         due: s.remainingAmount ?? (s.totalAmount - (s.paid || 0) - (s.roundOff || 0)),
         amountLabel: '实付金额（元）', accountLabel: '付款账户', dateLabel: '日期',
         okText: '确认支付并记财务',
@@ -26750,7 +26750,7 @@ function renderGrainSettle(body) {
       const s = byId(summaries, py.dataset.gsPay); if (!s) return;
       const reqKey = typeof safeUUID === 'function' ? safeUUID() : ('gsp-' + Date.now() + '-' + Math.random().toString(36).slice(2));
       grainBalanceModal({
-        title: '出纳收/付款结算 · ' + s.no,
+        title: '<span>出纳收/付款结算</span> · <span translate="no">' + esc(s.no) + '</span>',
         due: s.remainingAmount ?? (s.totalAmount - (s.prepaidAmount || 0) - (s.paid || 0) - (s.roundOff || 0)),
         amountLabel: '实结金额（元）', accountLabel: '资金账户', dateLabel: '日期',
         okText: '确认结算并记财务',
