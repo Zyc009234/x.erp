@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.xerp.app",
     "vendor": "x.erp",
-    "versionCode": 3020200,
-    "versionName": "3.2.2",
+    "versionCode": 3020300,
+    "versionName": "3.2.3",
     "icon": "$media:app_icon",
     "label": "$string:app_name"
   }

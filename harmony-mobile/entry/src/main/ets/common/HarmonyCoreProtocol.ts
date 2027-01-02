@@ -7,7 +7,7 @@
 export const HARMONY_APP_ID = 'com.xerp.app';
 export const HARMONY_PREFS_NAME = 'xerp_app_ohos';
 export const HARMONY_UA_TOKEN = 'XerpHarmony';
-export const HARMONY_VERSION = '3.2.2';
+export const HARMONY_VERSION = '3.2.3';
 export const MIN_RECOMMENDED_SERVER_VERSION = '3.1.0';
 export const HARMONY_SCAN_BRIDGE_VERSION = 2;
 export const DEFAULT_SERVER_PORT = 8686;
