@@ -23337,9 +23337,11 @@ function orderView(kind, id) {
     </div>
   </div></div>
   <div class="m-foot" style="flex-wrap:wrap"><div class="ops" style="margin-right:auto">${orderOps(kind, o).replace(tbtn('查看', 'orderView', kind + '|' + o.id), '').replace(tbtn('去签字', 'orderView', kind + '|' + o.id, 'primary'), '')}</div>
+    ${kind === 'sales' && !priceMasked && customerSaleAllowed(o) ? '<button class="btn primary" id="customerSalePreview">客户版预览</button>' : ''}
     <select class="select" id="oPaper">${Object.entries(PAPERS).map(([k, v]) => `<option value="${k}" ${(prefs.paper || 'a4') === k ? 'selected' : ''}>${v[0]}</option>`).join('')}</select>${tplPickHtml(kind, 'oTpl')}${typeof printHeaderPickHtml === 'function' ? printHeaderPickHtml('oHeader') : ''}
     <label class="chk" title="打印单据时是否显示单价、金额和金额大写"><input type="checkbox" id="oMoney" ${prefs.orderMoney !== false ? 'checked' : ''}>打印金额</label>
     <button class="btn" data-act="printBarcode" data-id="${esc(o.no)}|${esc((party.name || '') + ' · ' + o.date)}">条码标签</button>${kind === 'purchase' ? `<button class="btn" id="poPrintWithImg">${ic('printer')}带图打印</button><button class="btn" id="poExportWithImg">${ic('download')}带图导出(.xls)</button>` : ''}<button class="btn" data-act="orderPrint" data-id="${kind}|${o.id}">${ic('printer')}打印</button><button class="btn primary" data-act="closeModal">关闭</button></div>`, 'lg');
+  if ($('#customerSalePreview')) $('#customerSalePreview').onclick = () => previewCustomerSale(id);
   if ($('#oHeader')) $('#oHeader').onchange = e => { prefs.printHeaderId = e.target.value; LS.set('prefs', prefs); };
   const ovGoPre = $('#ovGoPreRefBtn');
   if (ovGoPre) ovGoPre.onclick = () => { const pt = $('#ovTabs [data-ov-tab="pay"]'); if (pt) pt.click(); };
@@ -23936,6 +23938,98 @@ function finVoucherModal(fid) {
     if (img && img.src) agInlinePhoto(img.src);
   };
 }
+function customerSaleAllowed(o) {
+  return !!o && !o._priceMasked && can('sales') && canSalePrice() && can('inv.print');
+}
+
+// Build only the customer-facing fields. Never copy order detail DOM or template footers.
+function customerSaleSheet(o) {
+  const t = key => {
+    const lang = globalThis.XerpI18n;
+    if (!lang || lang.getLanguage() === 'zh-CN') return esc(key);
+    const scoped = lang.text('customerSale.' + key,{protect:false});
+    return esc(scoped.startsWith('customerSale.') ? lang.text(key,{protect:false}) : scoped);
+  };
+  const cents = value => Math.round(Number(value || 0) * 100);
+  const fmt = value => (value / 100).toFixed(2);
+  // Match server itemsTotal and settledOrderTotal. Allocate fractions by rounding
+  // cumulative amounts, so each displayed row reconciles to the order subtotal.
+  const closed = o.items.some(i=>i.lineClosed);
+  const taxed = o.items.every(i=>i.tax);
+  let running = 0, subtotal = 0;
+  const lines = o.items.map(i=>{
+    const qty = i.lineClosed ? Math.min(i.qty,Math.max(0,Number(i.fulfilledQty)||0)) : i.qty;
+    const ratio = i.lineClosed ? (i.qty>0 ? qty/i.qty : 0) : 1;
+    const rebate = i.lineClosed ? cents((i.lineDiscount||0)*ratio)/100 : i.lineDiscount||0;
+    running += taxed ? Math.round(i.tax.grossCents*ratio)+Math.round((i.tax.discountCents||0)*ratio)
+                     : qty*i.price-rebate;
+    const next = taxed ? running : cents(running);
+    const amount = next-subtotal;
+    subtotal = next;
+    return {amount,quantity:i.lineClosed ? +(qty/(i.rate||1)).toFixed(6) : lineQty(i)};
+  });
+  const original = cents(itemsTotal(o));
+  const discount = cents((o.discount||0)*(closed ? (original>0 ? Math.min(1,subtotal/original) : 0) : 1));
+  const total = o.taxSummary && !closed ? cents(orderTotal(o)) :
+    Math.max(0,subtotal-discount+cents(o.shippingFee));
+  const settled = cents(o.received), offset = cents(o.offset);
+  const due = Math.max(0, total - settled);
+  const inactive = !['待发货','已发货','已完成'].includes(o.status);
+  const state = inactive ? (o.status === '已作废' ? o.status : '未生效') : orderDisplayStatus('sales',o);
+  const status = due === 0 ? '已结清' : settled ? '部分结清' : '未结清';
+  const customer = partyById('customers',o.customerId);
+  const pair = (label, value) => `<div><span>${t(label)}</span> <b>${esc(value)}</b></div>`;
+  const rows = o.items.map((i,index) => {
+    const p = byId(db.products,i.productId);
+    const {amount,quantity} = lines[index];
+    return `<tr><td>${esc(p?.name || i.name || '—')}<small>${esc(p?.spec || i.spec)}</small></td>
+      <td>${esc(quantity)} ${esc(lineUnit(i,p))}</td><td>${esc(linePrice(i))}</td><td>${fmt(amount)}</td></tr>`;
+  }).join('');
+  const css = `.customer-sale{color:#172535;background:white;font:14px/1.55 sans-serif;overflow-wrap:anywhere}
+    .customer-sale h2{font-size:20px;margin:0 0 12px}
+    .customer-sale header,.customer-sale footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px 20px}
+    .customer-sale table{width:100%;border-collapse:collapse;table-layout:fixed;margin:16px 0;font:inherit}
+    .customer-sale thead{display:table-header-group}
+    .customer-sale tr,.customer-sale footer{break-inside:avoid}
+    .customer-sale td,.customer-sale th{text-align:right;padding:7px 4px;border-bottom:1px solid #cbd5e1;vertical-align:top;white-space:normal}
+    .customer-sale td:first-child,.customer-sale th:first-child{text-align:left;width:37%}
+    .customer-sale small{display:block;color:#475569}
+    .customer-sale footer{margin-top:12px;border-top:2px solid #334155;padding:12px 0}
+    .customer-sale footer b{display:block;font-size:17px}
+    @media screen and (max-width:540px){.customer-sale{font-size:12px}.customer-sale footer b{font-size:15px}}`;
+  const body = `<article class="customer-sale" translate="no">
+    <h2>${t('销售订单')} · ${esc(o.no)}</h2>
+    <header>${pair('客户',customer?.name || '—')}${pair('日期',o.date)}${pair('币种',currencyFor('sales',o))}
+      <div>${t(state)}${!inactive && o.earlyClosed?' · '+t('已提前完结'):''}${inactive?'':' · '+t(status)}</div></header>
+    <table><thead><tr>${['商品名称 / 规格','数量 / 单位','单价','金额'].map(k=>`<th>${t(k)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table>
+    <header>${o.items.some(i=>i.lineDiscount)?t('行金额已扣除行优惠'):''}
+      ${discount?pair('整单优惠',fmt(discount)):''}
+      ${o.shippingFee?pair('运费',fmt(cents(o.shippingFee))):''}
+      ${!closed && o.taxSummary?.taxCents!=null?pair('其中税额',fmt(o.taxSummary.taxCents)):''}</header>
+    <footer>${pair('订单总额',fmt(total))}${inactive?t(state) :
+      pair('已收',fmt(Math.max(0,settled-offset))) + (offset?pair('退货冲抵',fmt(offset)):'') + pair('未收',fmt(due))}</footer>
+  </article>`;
+  return {body,css,back:t('返回')};
+}
+
+function previewCustomerSale(id) {
+  const order = byId(db.sales,id);
+  if (!customerSaleAllowed(order)) return toast('无权限查看','error');
+  const {body,css,back} = customerSaleSheet(order);
+  openModal(`<style>${css}#mask:has(.customer-sale){background:#e2e8f0}</style>
+    ${modalHead('客户版预览')}<div class="m-body" style="background:white">${body}</div>
+    <div class="m-foot"><button class="btn" id="customerSaleBack" translate="no">${back}</button>
+    <button class="btn primary" id="customerSalePrint">打印 / 另存为 PDF</button></div>`, 'lg');
+  $('#customerSaleBack').onclick = () => orderView('sales',id);
+  $('#customerSalePrint').onclick = () => {
+    const latest = byId(db.sales,id);
+    if (!customerSaleAllowed(latest)) return toast('无权限查看','error');
+    if (customerSaleSheet(latest).body !== body) return previewCustomerSale(id);
+    printHtml(order.no,`<!doctype html><html><head><meta charset="utf-8"><title>${esc(order.no)}</title>
+      <style>@page{size:A4;margin:14mm}${css}</style></head><body>${body}</body></html>`);
+  };
+}
+
 function orderPrint(kind, id) {
   const o = byId(db[ORD[kind].db], id); if (!o) return;
   const baseTpl = slipTpl(kind, $('#oTpl') ? $('#oTpl').value : undefined), tpl = applyPrintHeaderToTpl(baseTpl, $('#oHeader') ? $('#oHeader').value : undefined), paper = ($('#oPaper') ? $('#oPaper').value : '') || tpl.paper || prefs.paper || 'a4', showMoney = prefs.orderMoney !== false;
