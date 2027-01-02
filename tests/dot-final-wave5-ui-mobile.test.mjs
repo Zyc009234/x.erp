@@ -127,3 +127,17 @@ test('2/4 I07, 3/4 I02, 3/4 G05, 3/4 I08: inline modal scan, draft bar above foo
   assert.match(html, /matchMedia\('\(max-width:560px\)'\)\.matches/);
   assert.match(html, /html\.mobile-edition,html\.mobile-edition body\{max-width:100vw;overflow-x:clip\}/);
 });
+
+test('Wrapping toolbar buttons retain 44px touch targets through the tablet breakpoint', () => {
+  const start = html.lastIndexOf('@media screen and (max-width:768px)');
+  assert.ok(start >= 0);
+  const css = html.slice(start, html.indexOf('</style>', start));
+  for (const side of ['left', 'right']) {
+    const selector = '.toolbar .tb-' + side + ' .btn';
+    const rules = [...css.matchAll(/([^{}]+)\{([^{}]+)\}/g)]
+      .filter(([, selectors]) => selectors.split(',').some(s => s.trim() === selector))
+      .map(([, , body]) => body);
+    assert.match(rules.join(';'), /white-space:normal/);
+    assert.match(rules.filter(rule => rule.includes('min-height')).at(-1), /min-height:44px/);
+  }
+});
