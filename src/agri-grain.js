@@ -118,19 +118,55 @@ exports.create=function(d){
  const contractAccess=(ctx,id)=>{const c=get('contracts',id)||fail('合同不存在',404);if(!d.canSeeContract(c,ctx)||!d.canEditContract(ctx,c))fail('无权维护合同',403);return c;};
  route('POST','/api/contracts/from-documents',ctx=>request(ctx,'contract-documents',()=>{
   const rows=sources(ctx,ctx.body.links),f=rows[0],kind=ctx.body.kind||(f.kind==='grain'?'粮食购销合同':f.partyType==='customer'?'销售合同':'采购合同'),tpl=ctx.body.tplId?get('contractTpls',ctx.body.tplId)||fail('模板不存在'):null;if(!['通用合同','粮食购销合同',f.partyType==='customer'?'销售合同':'采购合同'].includes(kind))fail('合同类型与业务往来方向不一致');if(tpl&&!['通用合同',kind].includes(tpl.kind))fail('模板类型与合同不一致');
-  const allItems=rows.flatMap(r=>r.items.map(i=>({...i,docNo:r.no})));
+  // Only bind tax during rendering. Keep stored source links and snapshot hashes unchanged.
+  const stockTotals=new Map();
+  const allItems=rows.flatMap(r=>{
+    const col={sales:'sales',purchase:'purchases',stock:'stockDocs'}[r.kind];
+    const doc=col ? record(ctx,col,r.id) : null;
+    const lines=doc?.items;
+    const parentCol=r.kind==='stock' && {sales:'sales',purchase:'purchases'}[doc.srcOrderKind];
+    const sourceItems=parentCol && lines.some(i=>i.tax && !Object.hasOwn(i.tax,'inputUnitRate'))
+      ? get(parentCol,doc.srcOrderId)?.items : null;
+    if(r.kind==='stock'){
+      let netCents=0,taxCents=0,freight=0,known=true;
+      for(const {tax:t} of lines){
+        const fee=t?.freightGrossCents||0;
+        freight+=fee;
+        if(!t || ![t.netCents,t.taxCents,t.grossCents].every(Number.isSafeInteger) ||
+           t.netCents+t.taxCents!==t.grossCents || (fee && !Number.isSafeInteger(t.freightNetCents))){
+          known=false;
+          continue;
+        }
+        const netFee=fee?t.freightNetCents:0;
+        netCents+=t.netCents+netFee;
+        taxCents+=t.taxCents+fee-netFee;
+      }
+      stockTotals.set(r.id,{freight,netCents:known?netCents:null,taxCents:known?taxCents:null});
+    }
+    return r.items.map((item,index)=>{
+      const line=lines?.[index], tax=line?.tax;
+      if(r.kind!=='stock')return {...item,docNo:r.no,tax};
+      // Stock sale/cost may already reflect discounts or inventory valuation.
+      const grossUnit=money.stockContractGrossUnit(line,sourceItems);
+      return {...item,docNo:r.no,tax,grossUnit};
+    });
+  });
   const itemsTableConfig=tpl?.layout?.itemsTable||null;
   const itemsTable=contractRich.renderContractItemsTableMarkdown(allItems,{label:f.currency,showDocNo:true,itemsTableConfig,legacyPlainDocNo:!itemsTableConfig});
   const partyRec=f.partyId?get(f.partyType==='supplier'?'suppliers':'customers',f.partyId):null;
   const firstSrcCol={sales:'sales',purchase:'purchases',grain:'grainDocs',stock:'stockDocs',quotation:'quotations'}[f.kind];
   const firstSrc=firstSrcCol?get(firstSrcCol,f.id):null;
-  const totalShip=rows.reduce((s,r)=>{const c2={sales:'sales',purchase:'purchases',quotation:'quotations'}[r.kind];const o2=c2?get(c2,r.id):null;return s+Number(o2?.shippingFee||0);},0);
+  const totalShip=rows.reduce((s,r)=>{const c2={sales:'sales',purchase:'purchases',quotation:'quotations'}[r.kind];const o2=c2?get(c2,r.id):null;return s+(r.kind==='stock'?stockTotals.get(r.id).freight/100:Number(o2?.shippingFee||0));},0);
   const totalDeposit=rows.reduce((s,r)=>{const c2={sales:'sales',purchase:'purchases'}[r.kind];const o2=c2?get(c2,r.id):null;return s+Number(o2?.deposit||0);},0);
   const totalDisc=rows.reduce((s,r)=>{const c2={sales:'sales',purchase:'purchases'}[r.kind];const o2=c2?get(c2,r.id):null;return s+Number(o2?.discount||0);},0);
-  const netKnown=rows.every(r=>{const c2={sales:'sales',purchase:'purchases'}[r.kind];const o2=c2?get(c2,r.id):null;return o2?.taxSummary?.netCents!=null;});
-  const taxKnown=rows.every(r=>{const c2={sales:'sales',purchase:'purchases'}[r.kind];const o2=c2?get(c2,r.id):null;return o2?.taxSummary?.taxCents!=null;});
-  const netSum=netKnown?rows.reduce((s,r)=>s+Number(get(r.kind==='sales'?'sales':'purchases',r.id)?.taxSummary?.netCents||0),0)/100:null;
-  const taxSum=taxKnown?rows.reduce((s,r)=>s+Number(get(r.kind==='sales'?'sales':'purchases',r.id)?.taxSummary?.taxCents||0),0)/100:null;
+  const summaries=rows.map(r=>{
+    if(r.kind==='stock')return stockTotals.get(r.id);
+    const col={sales:'sales',purchase:'purchases'}[r.kind];
+    return col?get(col,r.id)?.taxSummary:null;
+  });
+  const sumTax=key=>summaries.every(t=>Number.isSafeInteger(t?.[key]))?
+    summaries.reduce((sum,t)=>sum+t[key],0)/100:null;
+  const netSum=sumTax('netCents'),taxSum=sumTax('taxCents');
   const salesRows=rows.filter(r=>r.kind==='sales');
   const deliveryTerm=contractRich.resolveContractDeliveryTerm(salesRows);
   const sourceOrders=rows.map(r=>{const c2={sales:'sales',purchase:'purchases',quotation:'quotations'}[r.kind];return c2?get(c2,r.id):null;}).filter(Boolean);
@@ -167,7 +203,7 @@ exports.create=function(d){
     const itemsTableHtml=contractRich.renderContractItemsTableHtml(allItems,{label:f.currency,showDocNo:true,itemsTableConfig});
     let sub;
     try{
-      sub=contractRich.substituteContractHtml(tpl.bodyHtml,vars,{itemsTableHtml,expectedItemCount:allItems.length,strict:true});
+      sub=contractRich.substituteContractHtml(tpl.bodyHtml,vars,{itemsTableHtml,items:allItems,expectedItemCount:allItems.length,strict:true});
     }catch(e){fail(e.message,400);}
     text=ctx.body.content??sub.text;
     saveExtra={contentFormat:'richtext',contentHtml:ctx.body.contentHtml??sub.html,...(ctx.body.contentHtml==null?{draftSourceHtml:String(tpl.bodyHtml||'')}:{}),richWarnings:sub.warnings||[]};
@@ -224,7 +260,7 @@ exports.create=function(d){
   }
   const layout={fontSize,columns,headerTitle,...(itemsTable?{itemsTable}:{}),...(signBlock?{signBlock}:{})};
   if(b.bodyFormat==='richtext'){
-   let cleaned;try{cleaned=contractRich.sanitizeContractHtml(b.bodyHtml||'',{strict:true});}catch(e){fail(e.message,400);}
+   let cleaned;try{cleaned=contractRich.sanitizeContractHtml(b.bodyHtml||'',{strict:true});contractRich.validateContractDetailRows(cleaned.html);}catch(e){fail(e.message,400);}
    if(!cleaned.html.trim())fail('合同富文本模板内容不能为空');
    const body=cleaned.text.slice(0,20000);
    const o={...old,id:old?.id||uid(),name:str(b.name,60)||fail('请输入模板名'),kind,body,bodyFormat:'richtext',bodyHtml:cleaned.html,richWarnings:cleaned.warnings,sections:[],layout,version:(old?.version||0)+1,createdAt:old?.createdAt||new Date().toISOString()};

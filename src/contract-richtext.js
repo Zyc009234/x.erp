@@ -626,6 +626,8 @@ function sanitizeContractHtml(rawHtml, opts = {}) {
         if (dv === '0' || dv === '1') outAttrs.push(`border="${dv}"`);
       } else if (tag === 'table' && ak === 'class' && dv === 'ct-items-tbl') {
         outAttrs.push('class="ct-items-tbl"');
+      } else if (tag === 'tr' && ak === 'data-ct-repeat' && dv === 'items') {
+        outAttrs.push('data-ct-repeat="items"');
       } else if (tag === 'table' && ak === 'data-ct-table' && dv === 'items') {
         outAttrs.push('data-ct-table="items"');
       } else if (tag === 'img' && ak === 'src') {
@@ -906,6 +908,10 @@ const CONTRACT_ITEM_FIELDS = [
   { key: 'color', defaultLabel: '颜色', defaultVisible: false, defaultWidth: 8, align: 'left' },
   { key: 'barcode', defaultLabel: '条码', defaultVisible: false, defaultWidth: 14, align: 'left' },
   { key: 'note', defaultLabel: '备注', defaultVisible: false, defaultWidth: 14, align: 'left' },
+  { key: 'grossPrice', defaultLabel: '含税单价', defaultVisible: false, defaultWidth: 14, align: 'right', currencySuffix: true },
+  { key: 'grossCents', defaultLabel: '含税总价', defaultVisible: false, defaultWidth: 14, align: 'right', currencySuffix: true },
+  { key: 'netCents', defaultLabel: '未税金额', defaultVisible: false, defaultWidth: 14, align: 'right', currencySuffix: true },
+  { key: 'taxCents', defaultLabel: '税额', defaultVisible: false, defaultWidth: 14, align: 'right', currencySuffix: true },
   { key: 'docNo', defaultLabel: '来源单号', defaultVisible: false, defaultWidth: 14, align: 'left' },
 ];
 const CONTRACT_ITEM_FIELD_MAP = new Map(CONTRACT_ITEM_FIELDS.map(f => [f.key, f]));
@@ -953,6 +959,7 @@ function sanitizeContractItemsTableConfig(raw, { strict = false } = {}) {
       visible: entry.visible !== undefined ? !!entry.visible : def.defaultVisible,
       label: cleanContractColLabel(entry.label, def.defaultLabel),
       width: cleanContractColWidth(entry.width),
+      ...(['left','center','right'].includes(entry.align) ? { align: entry.align } : {}), ...(['left','center','right'].includes(entry.headerAlign) ? { headerAlign: entry.headerAlign } : {}),
     });
   }
   for (const def of CONTRACT_ITEM_FIELDS) {
@@ -981,8 +988,7 @@ function resolveContractTableColumns(itemsTableConfig, { showDocNo = false, labe
       return {
         key: c.key,
         header,
-        align: def.align || 'left',
-        width: c.width || 0,
+        align: c.align || def.align || 'left', headerAlign: c.headerAlign || def.align || 'left', width: c.width || 0,
         legacy: false,
       };
     });
@@ -1016,6 +1022,7 @@ function formatContractItemCellValue(it, colKey, rowIdx, { legacy = false } = {}
     return c == null ? '0.00' : (c / 100).toFixed(2);
   };
   switch (colKey) {
+    case 'grossPrice': case 'grossCents': case 'netCents': case 'taxCents': return CONTRACT_VARS.itemTaxValue(it, colKey);
     case 'idx': return String(rowIdx + 1);
     case 'name': return String(it?.name || '');
     case 'spec': return safeStr(it?.spec);
@@ -1067,7 +1074,7 @@ function renderContractItemsTableHtml(items, opts = {}) {
   const { colgroup, normWidths, tableStyle } = buildContractColgroupAndWidths(cols);
   const thead = `<thead><tr>${cols.map((c, ci) => {
     const wStyle = normWidths ? `width:${normWidths[ci]}%;` : '';
-    return `<th style="${wStyle}border:1px solid #333;padding:5px 7px;background-color:#f3f4f6;text-align:${c.align};font-weight:bold;word-break:break-word">${escHtml(c.header)}</th>`;
+    return `<th style="${wStyle}border:1px solid #333;padding:5px 7px;background-color:#f3f4f6;text-align:${c.headerAlign || c.align};font-weight:bold;word-break:break-word">${escHtml(c.header)}</th>`;
   }).join('')}</tr></thead>`;
   // Paginate large orders into sequential valid tables (<= 100 data rows per table, always <= MAX_TABLE_ROWS)
   const chunkSize = Math.min(100, MAX_TABLE_ROWS - 1);
@@ -1541,11 +1548,17 @@ function countTbodyRows(html) {
   return total;
 }
 
+function validateContractDetailRows(html) {
+  if (html.includes('data-ct-repeat')) CONTRACT_VARS.validateDetailRows(normalizeSplitTemplateVars(html), CONTRACT_ITEM_FIELD_MAP);
+}
+
 function substituteContractHtml(bodyHtml, vars = {}, opts = {}) {
   const strict = opts.strict !== false;
-  const normalizedSrc = normalizeSplitTemplateVars(String(bodyHtml || ''));
+  const source = String(bodyHtml || '');
+  const normalizedSrc = normalizeSplitTemplateVars(source.includes('data-ct-repeat') ? sanitizeContractHtml(source, {strict:true}).html : source);
+  validateContractDetailRows(normalizedSrc);
   const hasItemsTableToken = normalizedSrc.includes('{{itemsTable}}');
-  const beforeTbodyRows = countTbodyRows(normalizedSrc);
+  const beforeTbodyRows = countTbodyRows(CONTRACT_VARS.expandDetailRows(normalizedSrc, [], () => ''));
   const itemsBlock = opts.itemsTableHtml
     ? opts.itemsTableHtml
     : (vars.itemsTable != null ? `<p>${escHtml(vars.itemsTable).replace(/\n/g, '<br>')}</p>` : '');
@@ -1553,8 +1566,8 @@ function substituteContractHtml(bodyHtml, vars = {}, opts = {}) {
     ? insertBlockPlaceholder(normalizedSrc, '{{itemsTable}}', itemsBlock)
     : normalizedSrc;
   const unresolvedVars = [];
-  const replaced = withTable.replace(/\{\{([A-Za-z0-9_\u4e00-\u9fa5]+)\}\}/g, (match, key) => {
-    if (key === '合同编号') return match;
+  const scalarHtml = withTable.replace(/\{\{([A-Za-z0-9_\u4e00-\u9fa5]+)\}\}/g, (match, key) => {
+    if (key === '合同编号' || (key.startsWith('item_') && normalizedSrc.includes('data-ct-repeat'))) return match;
     if (key === 'itemsTable') return match;
     if (key === 'items') {
       if (vars.items != null) return escHtml(vars.items).replace(/\n/g, '<br>');
@@ -1567,6 +1580,8 @@ function substituteContractHtml(bodyHtml, vars = {}, opts = {}) {
     unresolvedVars.push(match);
     return match;
   });
+  const replaced = CONTRACT_VARS.expandDetailRows(scalarHtml, opts.items || [], (it,key,i) =>
+    escHtml(formatContractItemCellValue(it,key,i)));
   let cleaned;
   try {
     cleaned = sanitizeContractHtml(replaced, { strict: true });
@@ -1849,6 +1864,7 @@ module.exports = {
   MAX_DEPTH,
   escHtml,
   sanitizeContractHtml,
+  validateContractDetailRows,
   extractPlainTextFromHtml,
   normalizeSplitTemplateVars,
   insertBlockPlaceholder,

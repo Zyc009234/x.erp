@@ -4161,6 +4161,7 @@ function syncSalesSettlementDocs(o) {
       if(line.tax && used[k]+item.qty>line.qty+1e-8)fail('税价订单不能超量履约',409);
       for(const key of ['grossCents','netCents','taxCents','deductibleCents','inventoryCents','freightGrossCents','freightNetCents'])tax[key]=base[key]==null?null:money.portion(base[key],used[k]+item.qty,line.qty)-money.portion(base[key],used[k],line.qty);
       tax.taxCents=tax.netCents==null?null:tax.grossCents-tax.netCents;used[k]+=item.qty;
+      tax.inputUnitRate=money.snapshotRate(line);
       item.tax=tax;item.sale=tax.grossCents/100/item.qty;if(item.rate)item.usale=item.sale*item.rate;
     }
     put('stockDocs',doc);
@@ -26297,6 +26298,7 @@ route('POST', '/api/contract-tpls', ctx => tx(() => {
     try { cleaned = CONTRACT_RICH.sanitizeContractHtml(b.bodyHtml || '', { strict: true }); }
     catch (e) { fail(e.message, 400); }
     if (!cleaned.html.trim()) fail('合同富文本模板内容不能为空');
+    try { CONTRACT_RICH.validateContractDetailRows(cleaned.html); } catch (e) { fail(e.message, 400); }
     const bodyText = (b.body != null && String(b.body).trim() ? String(b.body) : cleaned.text).slice(0, 20000);
     rec = {
       id: uid(), name, kind: str(b.kind, 30) || '通用合同',
@@ -26333,6 +26335,7 @@ route('PUT', '/api/contract-tpls/:id', ctx => tx(() => {
     try { cleaned = CONTRACT_RICH.sanitizeContractHtml(rawHtml, { strict: true }); }
     catch (e) { fail(e.message, 400); }
     if (!cleaned.html.trim()) fail('合同富文本模板内容不能为空');
+    try { CONTRACT_RICH.validateContractDetailRows(cleaned.html); } catch (e) { fail(e.message, 400); }
     o.bodyFormat = 'richtext';
     o.bodyHtml = cleaned.html;
     o.richWarnings = cleaned.warnings;
@@ -26461,6 +26464,7 @@ function saveContract(ctx, id, noTx = false) {
           unit: i.unit || pr.unit || '',
           qty: i.uqty ?? i.qty ?? 0,
           price: i.uprice ?? i.price ?? 0,
+          tax: i.tax,
           lineDiscount: i.lineDiscount || 0,
         };
       });
@@ -26494,7 +26498,7 @@ function saveContract(ctx, id, noTx = false) {
         itemsText,
         itemsTable,
       });
-      return { vars, itemsTableHtml, itemCount: items.length };
+      return { vars, itemsTableHtml, items, itemCount: items.length };
     };
     const wantRich = b.contentFormat === 'richtext' || (b.contentFormat === undefined && old?.contentFormat === 'richtext' && b.contentHtml !== undefined) || (b.contentFormat === undefined && old?.contentFormat === 'richtext' && b.content === undefined);
     let content, contentFormat, contentHtml, richWarnings;
@@ -26518,7 +26522,7 @@ function saveContract(ctx, id, noTx = false) {
         const directCtx = buildDirectContractVars();
         try {
           cleaned = CONTRACT_RICH.substituteContractHtml(resolveSrcHtml, directCtx.vars, {
-            itemsTableHtml: directCtx.itemsTableHtml,
+            itemsTableHtml: directCtx.itemsTableHtml, items: directCtx.items,
             expectedItemCount: directCtx.itemCount,
             strict: true,
           });
@@ -26529,7 +26533,7 @@ function saveContract(ctx, id, noTx = false) {
           try {
             const directCtx = buildDirectContractVars();
             const subCheck = CONTRACT_RICH.substituteContractHtml(bodyDraftHtml, directCtx.vars, {
-              itemsTableHtml: directCtx.itemsTableHtml,
+              itemsTableHtml: directCtx.itemsTableHtml, items: directCtx.items,
               expectedItemCount: directCtx.itemCount,
               strict: true,
             });
