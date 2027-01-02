@@ -999,7 +999,7 @@ exports.createGapFeatures = function (d) {
       const itemsTableHtml=contractRich.renderContractItemsTableHtml(snapshot.items,{label,itemsTableConfig});
       let sub;
       try{
-        sub=contractRich.substituteContractHtml(tpl.bodyHtml,vars,{itemsTableHtml,expectedItemCount:snapshot.items.length,strict:true});
+        sub=contractRich.substituteContractHtml(tpl.bodyHtml,vars,{itemsTableHtml,items:snapshot.items,expectedItemCount:snapshot.items.length,strict:true});
       }catch(e){fail(e.message,400);}
       const content=sub.text;
       return {title:o.no+' 销售合同',sourceVersion:o.version||0,templateVersion:tpl.version||0,tplId:tpl.id,snapshot,content,contentFormat:'richtext',contentHtml:sub.html,draftSourceHtml:String(tpl.bodyHtml||''),richWarnings:sub.warnings,...(previewLayout?{layout:previewLayout}:{})};

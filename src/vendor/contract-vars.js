@@ -814,7 +814,78 @@
     });
   }
 
+  // Order prices are gross unit prices. Line totals include allocated discounts.
+  function itemTaxValue(item, key) {
+    const t = item?.tax;
+    if (!t || ![t.rateBps, t.netCents, t.taxCents, t.grossCents].every(Number.isSafeInteger)
+        || t.netCents + t.taxCents !== t.grossCents) return TAX_UNCLEAR_TEXT;
+    if (key === 'grossPrice') {
+      if (!['inclusive','exclusive'].includes(t.inputMode) || item.price == null || !Number.isFinite(+item.price)) return TAX_UNCLEAR_TEXT;
+      return (+item.price).toFixed(6).replace(/(\.\d{2}\d*?)0+$/, '$1');
+    }
+    return (t[key] / 100).toFixed(2);
+  }
+
+  // Validate the normalized, sanitized template, before substituting business values.
+  function validateDetailRows(html, keys) {
+    if (!html.includes('data-ct-repeat="items"')) return;
+    const invalid = () => { throw Error('每表仅支持一个不跨行的商品行'); };
+    const outside = html.replace(/<table\b[^>]*>[\s\S]*?<\/table>/gi, table => {
+      if (!table.includes('data-ct-repeat="items"')) return table;
+      if (table.indexOf('<table', 1) >= 0) invalid();
+      let spanning = 0, marked = 0;
+      return table.replace(/<tr\b[^>]*>[\s\S]*?<\/tr>/gi, (row, offset) => {
+        const span = Math.max(1, ...Array.from(row.matchAll(/ rowspan="(\d+)"/g), m => Number(m[1])));
+        if (!row.includes(' data-ct-repeat="items"')) {
+          spanning = Math.max(spanning, span) - 1;
+          return row;
+        }
+        const prefix = table.slice(0, offset);
+        if (++marked > 1 || spanning || span > 1 || /<(thead|tfoot)\b[^>]*>(?:(?!<\/\1>)[\s\S])*$/.test(prefix)) invalid();
+        const tokens = [...row.matchAll(/\{\{item_(\w+)\}\}/g)];
+        if (!tokens.length || tokens.some(m => !keys.has(m[1]))) throw Error('请插入商品变量');
+        return '';
+      });
+    });
+    if (outside.includes('data-ct-repeat="items"')) invalid();
+    if (outside.includes('{{item_')) throw Error('请先标记商品行');
+  }
+
+  // Only expand explicitly marked rows. Callers supply sanitized markup and escaped cells.
+  function expandDetailRows(html, items, cell, empty = '暂无商品明细') {
+    if (!html.includes('data-ct-repeat="items"')) return html;
+    let budget = 1500 * 1024;
+    return html.replace(/<table\b[^>]*>(?:(?!<table\b)[\s\S])*?<\/table>/gi, table => {
+      const rows = [...table.matchAll(/<tr\b[^>]* data-ct-repeat="items"[^>]*>[\s\S]*?<\/tr>/gi)];
+      if (!rows.length) return table;
+      if (rows.length > 1 || / rowspan=/.test(rows[0][0])) throw Error('每表仅支持一个不跨行的商品行');
+      const [marked] = rows[0];
+      // Word often puts the headings in tbody. Promote them for print pagination.
+      const before = table.slice(0, rows[0].index).replace(/(<tbody\b[^>]*>)(\s*<tr\b[\s\S]*<\/tr>\s*)$/i,
+        (all, body, headings) => /<thead|<\/tbody/.test(table.slice(0, rows[0].index)) ? all : '<thead>' + headings + '</thead>' + body);
+      const after = table.slice(rows[0].index + marked.length);
+      const row = marked.replace(' data-ct-repeat="items"', '');
+      if (!items.length) {
+        const span = [...row.matchAll(/<t[dh]\b[^>]*>/g)].reduce((n,m) => n + Number(m[0].match(/colspan="(\d+)"/)?.[1] || 1), 0);
+        return before + '<tr><td colspan="' + span + '">' + empty + '</td></tr>' + after;
+      }
+      const parts = [];
+      for (let i = 0; i < items.length; i++) {
+        if (i % 100 === 0) parts.push(before);
+        const filled = row.replace(/\{\{item_(\w+)\}\}/g, (_, key) => cell(items[i], key, i));
+        budget -= filled.length + (i % 100 === 0 ? before.length : 0);
+        if (budget < 0 || i >= 2000) throw Error('商品明细超出上限');
+        parts.push(filled);
+        if (i % 100 === 99 && i + 1 < items.length) {
+          parts.push((before.lastIndexOf('<tbody') > before.lastIndexOf('</tbody>') ? '</tbody>' : '') + '</table>');
+        }
+      }
+      return parts.join('') + after;
+    });
+  }
+
   return {
+    itemTaxValue, validateDetailRows, expandDetailRows,
     TAX_UNCLEAR_TEXT,
     CONTRACT_VARIABLE_CATEGORIES,
     CONTRACT_VARIABLE_CATALOG,

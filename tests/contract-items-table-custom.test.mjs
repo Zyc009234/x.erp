@@ -91,7 +91,7 @@ async function startServer(t) {
 
 test('1. Default 7 columns backward compatibility & sanitization rules', () => {
   const def = cr.getDefaultContractItemsTableConfig();
-  assert.equal(def.columns.length, 14);
+  assert.equal(def.columns.length, 18);
   const vis = def.columns.filter(c => c.visible).map(c => c.label);
   assert.deepEqual(vis, ['序号', '商品名称', '规格', '数量', '单位', '单价', '小计']);
 
@@ -121,7 +121,7 @@ test('1. Default 7 columns backward compatibility & sanitization rules', () => {
       { key: 'name', visible: true, label: '产品全称', width: 99 },
     ],
   }, { strict: true });
-  assert.equal(cleaned.columns.length, 14);
+  assert.equal(cleaned.columns.length, 18);
   assert.ok(!cleaned.columns.some(c => c.key === 'evil_xss'));
   assert.equal(cleaned.columns[0].key, 'sku');
   assert.equal(cleaned.columns[0].visible, true);
@@ -1221,4 +1221,81 @@ test('Dot P2-edit-relocate: unified edit preview, Word & save relocation across 
 
   // 12) Legacy unmarked contract stays undefined
   assert.equal(cr.relocatePlainItemsTableIndices(ct.content, undefined, insertedBefore), undefined);
+});
+
+const detailTable = '<table class="MsoTableGrid" style="width:95%"><tbody>' +
+  '<tr><td colspan="3">Products</td></tr>' +
+  '<tr data-ct-repeat="items"><td style="border:1px solid #333">{{item_idx}} {{item_<b>name</b>}}</td>' +
+  '<td>{{item_spec}} {{item_qty}} {{item_unit}}</td><td>{{item_note}}</td></tr>' +
+  '<tr><td colspan="3">Total {{amount}}</td></tr></tbody></table>';
+
+test('Word and WPS row templates retain headings, totals, escaped values, blank state and pagination', () => {
+  const render = items => cr.substituteContractHtml(detailTable, {amount:'42'}, {items}).html;
+  const item = {name:'A&B', qty:2, unit:'kg', spec:'X', note:'<sample>'};
+  assert.match(render([]), /暂无商品明细/);
+  const one = render([item]);
+  assert.match(one, /1 A&amp;B/);
+  assert.match(one, /X 2 kg/);
+  assert.match(one, /&lt;sample&gt;/);
+  assert.match(one, /border:1px solid #333/);
+  assert.doesNotMatch(one, /item_|data-ct-repeat/);
+  const many = render(Array.from({length:205}, () => ({...item, name:'Long'.repeat(20)})));
+  assert.equal((many.match(/<thead>/g)||[]).length,3);
+  assert.equal((many.match(/Total 42/g)||[]).length,1);
+  assert.match(many,/205 Long/);
+  assert.throws(()=>render(Array(700).fill(item)), /上限/);
+  assert.throws(()=>cr.substituteContractHtml(detailTable.replace('item_note','item_other'), {}, {items:[item]}), /商品变量/);
+  assert.throws(()=>cr.substituteContractHtml(detailTable.replace('colspan="3"', 'rowspan="2"'), {}, {items:[item]}), /跨行/);
+  const mixed = cr.substituteContractHtml(detailTable+'<p>{{itemsTable}}</p>', {}, {
+    items:[item], itemsTableHtml:cr.renderContractItemsTableHtml([item]), expectedItemCount:1
+  });
+  assert.equal((mixed.html.match(/A&amp;B/g)||[]).length,2);
+});
+
+test('Explicit tax fields require source amounts and distinguish unknown from zero', () => {
+  const config = {columns:['grossPrice','grossCents','netCents','taxCents'].map(key=>({
+    key, visible:true, headerAlign:'center', align:'right'
+  }))};
+  const render = tax => cr.renderContractItemsTableHtml([{price:11.3125,tax}], {itemsTableConfig:config,label:'USD'});
+  assert.equal((render(null).match(/未明确税务口径/g)||[]).length,4);
+  const zero = render({inputMode:'inclusive', rateBps:0, grossCents:1000, netCents:1000, taxCents:0});
+  assert.match(zero,/11\.3125<\/td>/);
+  assert.match(zero,/>0\.00<\/td>/);
+  assert.match(zero,/text-align:center[^>]+>含税总价\(USD\)/);
+  assert.match(zero,/text-align:right[^>]+>10\.00/);
+  assert.doesNotMatch(render({rateBps:0, grossCents:1, netCents:0, taxCents:0}), />0\.00<\/td>/);
+});
+
+test('Saved Word row template uses the same discounted order snapshot on preview and generation', async t => {
+  const s = await startServer(t);
+  const post = (url, data) => s.ok('POST', url, data, s.adminTok);
+  const load = async () => (await s.ok('GET', '/api/data', undefined, s.adminTok)).data;
+  const wh = (await load()).warehouses[0].id;
+  const customer = await post('/api/customers', {name:'Sample'});
+  const product = await post('/api/products', {name:'Valve', sku:'TEST-01', unit:'件', price:100, cost:20});
+  const tpl = await post('/api/contract-layouts', {
+    name:'Detail', kind:'销售合同', bodyFormat:'richtext',
+    bodyHtml: detailTable.replace('{{item_note}}','{{item_grossPrice}} / {{item_grossCents}} / {{item_netCents}} / {{item_taxCents}}'),
+    layout:{itemsTable:{columns:[{key:'name',visible:true,align:'left',headerAlign:'right',width:40}]}},
+    idempotencyKey:'detail-row-template'
+  });
+  const saved = (await load()).contractTpls.find(x=>x.id===tpl.id);
+  assert.match(saved.bodyHtml,/data-ct-repeat="items"/);
+  assert.equal(saved.layout.itemsTable.columns[0].headerAlign,'right');
+  assert.equal(saved.layout.itemsTable.columns[0].align,'left');
+  const order = await post('/api/orders/sales', {
+    partyId:customer.id, wh, date:todayStr(), currency:'USD', discount:6,
+    items:[{productId:product.id,qty:2,unit:'件',price:100,taxMode:'exclusive',taxRate:13,lineDiscount:10}]
+  });
+  const base = '/api/orders/sales/'+order.id;
+  const preview = await post(base+'/contract-preview',{tplId:tpl.id});
+  assert.match(preview.contentHtml,/113\.00 \/ 210\.00 \/ 185\.84 \/ 24\.16/);
+  const contract = await post(base+'/contracts',{tplId:tpl.id, version:order.version||0, newRevision:true, idempotencyKey:'detail-generate'});
+  assert.equal(contract.contentHtml,preview.contentHtml);
+  const multi = await post('/api/contracts/from-documents',{kind:'销售合同',tplId:tpl.id,links:[{kind:'sales',id:order.id}],idempotencyKey:'detail-from-docs'});
+  assert.match(multi.contentHtml,/113\.00 \/ 210\.00 \/ 185\.84 \/ 24\.16/);
+  assert.equal(multi.sourceLinks[0].items[0].tax, undefined);
+  const current = (await load()).sales.find(o=>o.id===order.id);
+  assert.equal(current.currency,'USD');
+  assert.deepEqual(current.items[0].tax,order.items[0].tax);
 });

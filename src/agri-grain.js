@@ -116,7 +116,12 @@ exports.create=function(d){
  const contractAccess=(ctx,id)=>{const c=get('contracts',id)||fail('合同不存在',404);if(!d.canSeeContract(c,ctx)||!d.canEditContract(ctx,c))fail('无权维护合同',403);return c;};
  route('POST','/api/contracts/from-documents',ctx=>request(ctx,'contract-documents',()=>{
   const rows=sources(ctx,ctx.body.links),f=rows[0],kind=ctx.body.kind||(f.kind==='grain'?'粮食购销合同':f.partyType==='customer'?'销售合同':'采购合同'),tpl=ctx.body.tplId?get('contractTpls',ctx.body.tplId)||fail('模板不存在'):null;if(!['通用合同','粮食购销合同',f.partyType==='customer'?'销售合同':'采购合同'].includes(kind))fail('合同类型与业务往来方向不一致');if(tpl&&!['通用合同',kind].includes(tpl.kind))fail('模板类型与合同不一致');
-  const allItems=rows.flatMap(r=>r.items.map(i=>({...i,docNo:r.no})));
+  // Only bind tax during rendering. Keep stored source links and snapshot hashes unchanged.
+  const allItems=rows.flatMap(r=>{
+    const col={sales:'sales',purchase:'purchases'}[r.kind];
+    const lines=col ? record(ctx,col,r.id).items : null;
+    return r.items.map((item,index)=>({...item,docNo:r.no,tax:lines?.[index]?.tax}));
+  });
   const itemsTableConfig=tpl?.layout?.itemsTable||null;
   const itemsTable=contractRich.renderContractItemsTableMarkdown(allItems,{label:f.currency,showDocNo:true,itemsTableConfig,legacyPlainDocNo:!itemsTableConfig});
   const partyRec=f.partyId?get(f.partyType==='supplier'?'suppliers':'customers',f.partyId):null;
@@ -165,7 +170,7 @@ exports.create=function(d){
     const itemsTableHtml=contractRich.renderContractItemsTableHtml(allItems,{label:f.currency,showDocNo:true,itemsTableConfig});
     let sub;
     try{
-      sub=contractRich.substituteContractHtml(tpl.bodyHtml,vars,{itemsTableHtml,expectedItemCount:allItems.length,strict:true});
+      sub=contractRich.substituteContractHtml(tpl.bodyHtml,vars,{itemsTableHtml,items:allItems,expectedItemCount:allItems.length,strict:true});
     }catch(e){fail(e.message,400);}
     text=ctx.body.content??sub.text;
     saveExtra={contentFormat:'richtext',contentHtml:ctx.body.contentHtml??sub.html,...(ctx.body.contentHtml==null?{draftSourceHtml:String(tpl.bodyHtml||'')}:{}),richWarnings:sub.warnings||[]};
@@ -222,7 +227,7 @@ exports.create=function(d){
   }
   const layout={fontSize,columns,headerTitle,...(itemsTable?{itemsTable}:{}),...(signBlock?{signBlock}:{})};
   if(b.bodyFormat==='richtext'){
-   let cleaned;try{cleaned=contractRich.sanitizeContractHtml(b.bodyHtml||'',{strict:true});}catch(e){fail(e.message,400);}
+   let cleaned;try{cleaned=contractRich.sanitizeContractHtml(b.bodyHtml||'',{strict:true});contractRich.validateContractDetailRows(cleaned.html);}catch(e){fail(e.message,400);}
    if(!cleaned.html.trim())fail('合同富文本模板内容不能为空');
    const body=cleaned.text.slice(0,20000);
    const o={...old,id:old?.id||uid(),name:str(b.name,60)||fail('请输入模板名'),kind,body,bodyFormat:'richtext',bodyHtml:cleaned.html,richWarnings:cleaned.warnings,sections:[],layout,version:(old?.version||0)+1,createdAt:old?.createdAt||new Date().toISOString()};
