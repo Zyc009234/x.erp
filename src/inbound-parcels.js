@@ -2669,11 +2669,18 @@ function createInboundParcels(deps) {
     const b = ctx.body || {};
     const parcelIds = [...new Set((Array.isArray(b.parcelIds) ? b.parcelIds : []).map(x => str(x, 64)).filter(Boolean))];
     if (!parcelIds.length) fail('请选择至少一张需要合并运输的原始运单');
-    const parcels = parcelIds.map(pid => {
+    // Ledger review is optional for the original consolidation form.
+    const review = b.ledgerReview;
+    if (review !== undefined && (!Array.isArray(review) || review.length !== parcelIds.length || b.parcelIds.length !== parcelIds.length))
+      fail('请核对重复运单',409);
+    const parcels = parcelIds.map((pid,index) => {
       const p = get('inboundParcels', pid);
       if (!p) fail(`原始包裹不存在（ID: ${pid}）`);
       if (p.status==='已撤回') fail('关联发货已撤回',409);
       if (p.consolidationId) fail(`运单「${p.trackingNo || p.waybillNo || p.id}」已关联其他合并运输单，请先拆分`);
+      if (review && (p.archivedAt || p.status==='已完成' ||
+        ['id','createdAt','status','totalPieces','trackingNo','waybillNo','plateNo'].some(k=>review[index]?.[k]!==p[k])))
+        fail('运单已变更，请重新选择',409);
       return p;
     });
     let routeSnapshot = { routeId: '', routeName: '', routeSteps: [] };

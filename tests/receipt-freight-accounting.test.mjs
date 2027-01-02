@@ -476,3 +476,40 @@ test('a purchase payment blocks archival of a withdrawn waybill',async t=>{
   assert.equal(r.status,409);
   assert.match(r.data.error,/付款/);
 });
+
+test('ledger consolidation rechecks selection atomically and preserves receipt history and finance',async t=>{
+  const {h,post,data}=await setup(t,false,0);
+  await h.ok('PUT','/api/inbound-parcels/config',{enabled:true,supplierShipmentEnabled:true});
+  const a=await post('inbound-parcels/stations',{name:'A'});
+  const b=await post('inbound-parcels/stations',{name:'B'});
+  const create=trackingNo=>post('inbound-parcels',{trackingNo,totalPieces:2,stationIds:[a.id,b.id]});
+  const parcels=[await create('LEDGER01'),await create('LEDGER02'),await create('LEDGER03')];
+  const [one,two,three]=parcels;
+  const path='inbound-parcels/consolidations';
+  const request=rows=>({parcelIds:rows.map(p=>p.id),ledgerReview:rows.map(({id,status,totalPieces,createdAt,trackingNo,waybillNo,plateNo})=>
+    ({id,status,totalPieces,createdAt,trackingNo,waybillNo,plateNo}))});
+  const reject=async rows=>assert.ok((await h.admin('POST','/api/'+path,request(rows))).status>=400);
+  await reject([one,one]);
+  await reject([one,{...two,id:'missing'}]);
+  await post(path,{parcelIds:[three.id],masterTrackingNo:'OLD'});
+  await reject([one,three]);
+  await post('inbound-parcels/'+one.id+'/confirm',{stationId:a.id,receiver:'测试'});
+  await reject([two,one]);
+  const before=await data();
+  const rows=before.inboundParcels.filter(p=>p.id===one.id||p.id===two.id);
+  assert.ok(rows.every(p=>!p.consolidationId));
+  assert.equal(rows.find(p=>p.id===one.id).status,'在途');
+  const cons=await post(path,{...request(rows),masterTrackingNo:'NEW'});
+  assert.equal(cons.parcelIds.length,2);
+  await reject(rows);
+  const after=await data();
+  for(const p of rows){
+    const updated=after.inboundParcels.find(x=>x.id===p.id);
+    assert.equal(updated.consolidationId,cons.id);
+    assert.equal(updated.status,p.status);
+    assert.deepEqual(updated.routeSteps,p.routeSteps);
+    assert.deepEqual(updated.logs.slice(0,p.logs.length),p.logs);
+  }
+  for(const k of ['stockDocs','stockLogs','finance','partyPayments','landedCostAdjustments','parcelFees'])
+    assert.deepEqual(before[k],after[k]);
+});
